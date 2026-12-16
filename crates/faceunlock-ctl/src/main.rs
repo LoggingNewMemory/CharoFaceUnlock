@@ -73,8 +73,9 @@ fn main() -> ExitCode {
         Command::Ping => commands::run_ping(&cli.socket).map(|()| true),
         Command::Auth {
             username,
+            policy,
             timeout_ms,
-        } => commands::run_daemon_auth(&cli.socket, &username, timeout_ms),
+        } => commands::run_daemon_auth(&cli.socket, &username, policy.map(Into::into), timeout_ms),
     };
 
     match result {

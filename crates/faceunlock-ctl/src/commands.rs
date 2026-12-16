@@ -20,8 +20,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use faceunlock_core::{
-    Appearance, AuthRequest, BinaryFileProfileStore, EnrolledEmbedding, IpcRequest, IpcResponse,
-    PoseTarget, ProfileStore, UserProfile, read_message, validate_username, write_message,
+    Appearance, AuthPolicy, AuthRequest, BinaryFileProfileStore, EnrolledEmbedding, IpcRequest,
+    IpcResponse, PoseTarget, ProfileStore, UserProfile, read_message, validate_username,
+    write_message,
 };
 use faceunlock_vision::{
     AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, BlinkConfig, CameraConfig,
@@ -543,9 +544,10 @@ pub fn run_ping(socket_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 pub fn run_daemon_auth(
     socket_path: &Path,
     username: &str,
+    policy: Option<AuthPolicy>,
     timeout_ms: u64,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let auth_req = AuthRequest::new(username, timeout_ms)?;
+    let auth_req = AuthRequest::with_policy(username, timeout_ms, policy)?;
     let mut stream = UnixStream::connect(socket_path)?;
     // Give the socket read timeout a buffer above the requested auth timeout.
     stream.set_read_timeout(Some(Duration::from_millis(auth_req.timeout_ms() + 3000)))?;

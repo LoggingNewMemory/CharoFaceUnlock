@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use faceunlock_core::{DEFAULT_SOCKET_PATH, DEFAULT_USERS_DIR};
+use faceunlock_core::{AuthPolicy, DEFAULT_SOCKET_PATH, DEFAULT_USERS_DIR};
 use faceunlock_vision::LivenessPolicy;
 
 /// System installation path for pre-trained ONNX models.
@@ -79,6 +79,16 @@ impl From<PolicyArg> for LivenessPolicy {
             PolicyArg::Passive => LivenessPolicy::Passive,
             PolicyArg::Blink => LivenessPolicy::Blink,
             PolicyArg::PassiveAndBlink => LivenessPolicy::PassiveAndBlink,
+        }
+    }
+}
+
+impl From<PolicyArg> for AuthPolicy {
+    fn from(value: PolicyArg) -> Self {
+        match value {
+            PolicyArg::Passive => AuthPolicy::Passive,
+            PolicyArg::Blink => AuthPolicy::Blink,
+            PolicyArg::PassiveAndBlink => AuthPolicy::PassiveAndBlink,
         }
     }
 }
@@ -149,6 +159,10 @@ pub enum Command {
     Auth {
         /// Enrolled username to authenticate.
         username: String,
+
+        /// Optional per-request liveness override (`blink`, `passive`, or `passive-and-blink`).
+        #[arg(long, value_enum)]
+        policy: Option<PolicyArg>,
 
         /// Timeout in milliseconds passed to `faceunlockd` (default: 5000).
         #[arg(long, default_value_t = 5000)]

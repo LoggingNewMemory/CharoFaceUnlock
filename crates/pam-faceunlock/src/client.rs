@@ -52,7 +52,9 @@ impl UnixSocketDaemonClient {
 
 impl DaemonClient for UnixSocketDaemonClient {
     fn authenticate(&self, username: &str) -> PamAuthDecision {
-        let Ok(auth_req) = AuthRequest::new(username, self.config.timeout_ms) else {
+        let Ok(auth_req) =
+            AuthRequest::with_policy(username, self.config.timeout_ms, self.config.policy)
+        else {
             return PamAuthDecision::Fallback { message: None };
         };
 

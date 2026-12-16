@@ -57,6 +57,7 @@ async fn pam_client_handles_allow_fallback_and_missing_daemon() {
         socket_path: sock_path.clone(),
         timeout_ms: 2000,
         quiet: false,
+        policy: None,
     };
     let offline_client = UnixSocketDaemonClient::new(offline_cfg.clone());
     assert_eq!(

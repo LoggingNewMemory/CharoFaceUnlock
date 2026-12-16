@@ -30,21 +30,43 @@ pub const MAX_IPC_MESSAGE_BYTES: usize = 64 * 1024;
 /// Maximum authentication timeout accepted from a client (30 seconds).
 pub const MAX_AUTH_TIMEOUT_MS: u64 = 30_000;
 
+/// Liveness policy selectable per authentication request (or as daemon default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthPolicy {
+    /// Passive MiniFASNet anti-spoofing only (hands-free, no blink required).
+    Passive,
+    /// Hardened eye-point EAR blink check only (blocks static photos).
+    Blink,
+    /// Both passive MiniFASNet AND hardened blink check.
+    PassiveAndBlink,
+}
+
 /// Request payload sent by `pam_faceunlock.so` or `faceunlock-ctl` to authenticate a user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthRequest {
     username: String,
     timeout_ms: u64,
+    policy: Option<AuthPolicy>,
 }
 
 impl AuthRequest {
     /// Constructs a validated [`AuthRequest`], clamping `timeout_ms` into `[500, 30_000]`.
     pub fn new(username: impl Into<String>, timeout_ms: u64) -> Result<Self, CoreError> {
+        Self::with_policy(username, timeout_ms, None)
+    }
+
+    /// Constructs a validated [`AuthRequest`] with an optional per-request [`AuthPolicy`] override.
+    pub fn with_policy(
+        username: impl Into<String>,
+        timeout_ms: u64,
+        policy: Option<AuthPolicy>,
+    ) -> Result<Self, CoreError> {
         let username = username.into();
         validate_username(&username)?;
         Ok(Self {
             username,
             timeout_ms: timeout_ms.clamp(500, MAX_AUTH_TIMEOUT_MS),
+            policy,
         })
     }
 
@@ -56,6 +78,11 @@ impl AuthRequest {
     #[inline]
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms
+    }
+
+    #[inline]
+    pub fn policy(&self) -> Option<AuthPolicy> {
+        self.policy
     }
 }
 

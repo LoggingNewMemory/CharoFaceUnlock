@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# CharoFaceUnlock - Rust based Face Unlock for Linux
+# Copyright (C) 2026 Kana Wesley Yamada
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PAM_DIR="${CHARO_PAM_DIR:-/etc/pam.d}"
+VENDOR_PAM_DIR="${CHARO_VENDOR_PAM_DIR:-/usr/lib/pam.d}"
+
+ALL_CANDIDATE_SERVICES=("kde" "polkit-1" "sudo" "plasmalogin" "sddm")
+
+MODE=""
+TIMEOUT_MS="5000"
+SERVICES_CSV=""
+SKIP_INSTALL=false
+REMOVE_PAM=false
+NON_INTERACTIVE=false
+
+usage() {
+    cat <<'EOF'
+Usage: sudo ./setup.sh [OPTIONS]
+
+Interactive numbered menu (or CLI flags) for CharoFaceUnlock installation and
+safe, idempotent /etc/pam.d/* configuration.
+
+Options:
+  --mode <blink|noblink|passive-and-blink>
+                          Liveness mode written to PAM configs
+  --timeout <ms>          PAM face unlock timeout in ms (default: 5000)
+  --services <list>       Comma-separated PAM services (e.g. kde,polkit-1,sudo)
+  --skip-install          Skip running packaging/install.sh (only update PAM files)
+  --remove-pam            Remove pam_faceunlock.so from all configured PAM files
+  -y, --yes               Non-interactive mode
+  -h, --help              Show this help message
+
+Examples:
+  sudo ./setup.sh                                      # Numbered interactive menu
+  sudo ./setup.sh --skip-install --mode noblink --services kde -y
+  sudo ./setup.sh --remove-pam
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --mode)
+            MODE="${2:-}"
+            shift 2
+            ;;
+        --timeout)
+            TIMEOUT_MS="${2:-5000}"
+            shift 2
+            ;;
+        --services)
+            SERVICES_CSV="${2:-}"
+            shift 2
+            ;;
+        --skip-install)
+            SKIP_INSTALL=true
+            shift
+            ;;
+        --remove-pam)
+            REMOVE_PAM=true
+            shift
+            ;;
+        -y|--yes)
+            NON_INTERACTIVE=true
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ "${EUID}" -ne 0 && "${PAM_DIR}" == "/etc/pam.d" ]]; then
+    echo "Please run as root: sudo ./setup.sh" >&2
+    exit 1
+fi
+
+if ! [[ "${TIMEOUT_MS}" =~ ^[0-9]+$ ]] || (( TIMEOUT_MS < 500 || TIMEOUT_MS > 30000 )); then
+    echo "Error: --timeout must be an integer between 500 and 30000 (got '${TIMEOUT_MS}')." >&2
+    exit 2
+fi
+
+mode_to_pam_arg() {
+    case "$1" in
+        blink)
+            echo "blink"
+            ;;
+        noblink|passive|no-blink)
+            echo "noblink"
+            ;;
+        passive-and-blink|both)
+            echo "policy=passive-and-blink"
+            ;;
+        *)
+            echo "Error: invalid mode '$1' (expected: blink, noblink, passive-and-blink)." >&2
+            exit 2
+            ;;
+    esac
+}
+
+service_exists() {
+    local svc="$1"
+    [[ -f "${PAM_DIR}/${svc}" || -f "${VENDOR_PAM_DIR}/${svc}" ]]
+}
+
+detect_available_services() {
+    AVAILABLE_SERVICES=()
+    for svc in "${ALL_CANDIDATE_SERVICES[@]}"; do
+        if service_exists "${svc}"; then
+            AVAILABLE_SERVICES+=("${svc}")
+        fi
+    done
+}
+
+remove_from_pam_service() {
+    local svc="$1"
+    local target="${PAM_DIR}/${svc}"
+    local backup="${target}.charofaceunlock.bak"
+
+    if [[ ! -f "${target}" ]]; then
+        return 0
+    fi
+    if ! grep -q 'pam_faceunlock\.so' "${target}"; then
+        return 0
+    fi
+
+    if [[ -f "${backup}" ]]; then
+        cp -a "${backup}" "${target}"
+        rm -f "${backup}"
+        echo "  [RESTORED] ${target} from original backup"
+    else
+        local tmp
+        tmp="$(mktemp)"
+        grep -v 'pam_faceunlock\.so' "${target}" > "${tmp}"
+        chmod 644 "${tmp}"
+        mv "${tmp}" "${target}"
+        echo "  [REMOVED]  pam_faceunlock.so from ${target}"
+    fi
+}
+
+remove_all_pam() {
+    echo "Removing pam_faceunlock.so from ${PAM_DIR}..."
+    for svc in "${ALL_CANDIDATE_SERVICES[@]}"; do
+        remove_from_pam_service "${svc}"
+    done
+    echo "Done."
+}
+
+apply_to_pam_service() {
+    local svc="$1"
+    local pam_line="$2"
+    local target="${PAM_DIR}/${svc}"
+    local vendor="${VENDOR_PAM_DIR}/${svc}"
+    local backup="${target}.charofaceunlock.bak"
+
+    mkdir -p "${PAM_DIR}"
+
+    if [[ ! -f "${target}" ]]; then
+        if [[ -f "${vendor}" ]]; then
+            cp -a "${vendor}" "${target}"
+            echo "  [COPIED]   ${vendor} -> ${target}"
+        else
+            echo "  [SKIP]     ${svc}: neither ${target} nor ${vendor} exists on this system."
+            return 0
+        fi
+    fi
+
+    # Save an untouched backup once before the very first CharoFaceUnlock modification.
+    if [[ ! -f "${backup}" ]] && ! grep -q 'pam_faceunlock\.so' "${target}"; then
+        cp -a "${target}" "${backup}"
+    fi
+
+    local tmp
+    tmp="$(mktemp)"
+    awk -v line="${pam_line}" '
+        /pam_faceunlock\.so/ { next }
+        !inserted && $1 ~ /^-?auth$/ {
+            print line
+            inserted = 1
+        }
+        { print }
+        END {
+            if (!inserted) {
+                print line
+            }
+        }
+    ' "${target}" > "${tmp}"
+
+    chmod 644 "${tmp}"
+    mv "${tmp}" "${target}"
+    echo "  [UPDATED]  ${target} -> ${pam_line}"
+}
+
+prompt_liveness_mode() {
+    echo ""
+    echo "Select liveness mode for PAM authentication:"
+    echo "  1) blink             — require eye-point blink (photo-proof, recommended)"
+    echo "  2) noblink           — hands-free passive MiniFASNet only (no blink)"
+    echo "  3) passive-and-blink — require both MiniFASNet + blink"
+    read -r -p "Choice [1-3] (default: 1): " choice
+    case "${choice:-1}" in
+        1) MODE="blink" ;;
+        2) MODE="noblink" ;;
+        3) MODE="passive-and-blink" ;;
+        *)
+            echo "Invalid choice: ${choice}" >&2
+            exit 2
+            ;;
+    esac
+}
+
+prompt_pam_services() {
+    detect_available_services
+    if [[ ${#AVAILABLE_SERVICES[@]} -eq 0 ]]; then
+        echo "No supported PAM services found in ${PAM_DIR} or ${VENDOR_PAM_DIR}." >&2
+        exit 1
+    fi
+
+    local desktop_list=()
+    local desktop_sudo_list=()
+    for svc in "kde" "polkit-1"; do
+        service_exists "${svc}" && desktop_list+=("${svc}")
+    done
+    for svc in "kde" "polkit-1" "sudo"; do
+        service_exists "${svc}" && desktop_sudo_list+=("${svc}")
+    done
+
+    echo ""
+    echo "Select PAM services to configure (keep a root shell open when testing):"
+    echo "  1) Desktop recommended (${desktop_list[*]:-none})"
+    echo "  2) Desktop + terminal  (${desktop_sudo_list[*]:-none})"
+    echo "  3) All detected        (${AVAILABLE_SERVICES[*]})"
+    echo "  4) Custom selection"
+    read -r -p "Choice [1-4] (default: 1): " svc_choice
+
+    SELECTED_SERVICES=()
+    case "${svc_choice:-1}" in
+        1)
+            SELECTED_SERVICES=("${desktop_list[@]}")
+            ;;
+        2)
+            SELECTED_SERVICES=("${desktop_sudo_list[@]}")
+            ;;
+        3)
+            SELECTED_SERVICES=("${AVAILABLE_SERVICES[@]}")
+            ;;
+        4)
+            echo ""
+            echo "Available PAM services:"
+            local i=1
+            for svc in "${AVAILABLE_SERVICES[@]}"; do
+                echo "  ${i}) ${svc}"
+                ((i++))
+            done
+            read -r -p "Enter numbers separated by spaces (e.g. 1 2): " nums
+            for num in ${nums//,/ }; do
+                if [[ "${num}" =~ ^[0-9]+$ ]] && (( num >= 1 && num <= ${#AVAILABLE_SERVICES[@]} )); then
+                    SELECTED_SERVICES+=("${AVAILABLE_SERVICES[$((num - 1))]}")
+                else
+                    echo "Invalid service number: ${num}" >&2
+                    exit 2
+                fi
+            done
+            ;;
+        *)
+            echo "Invalid choice: ${svc_choice}" >&2
+            exit 2
+            ;;
+    esac
+}
+
+run_enroll_menu() {
+    local target_user="${SUDO_USER:-root}"
+    echo ""
+    echo "Face enrollment for '${target_user}':"
+    echo "  1) Enroll standard + prompt for glasses"
+    echo "  2) Add / update glasses appearance only"
+    echo "  3) List enrolled profiles"
+    read -r -p "Choice [1-3] (default: 1): " e_choice
+    case "${e_choice:-1}" in
+        1) faceunlock-ctl enroll "${target_user}" ;;
+        2) faceunlock-ctl enroll "${target_user}" --glasses ;;
+        3) faceunlock-ctl list ;;
+        *)
+            echo "Invalid choice: ${e_choice}" >&2
+            exit 2
+            ;;
+    esac
+}
+
+if [[ "${REMOVE_PAM}" == true ]]; then
+    remove_all_pam
+    exit 0
+fi
+
+# Interactive main menu when invoked without non-interactive flags.
+if [[ "${NON_INTERACTIVE}" == false && -z "${MODE}" && -z "${SERVICES_CSV}" ]]; then
+    echo "=== CharoFaceUnlock Setup ==="
+    echo "  1) Full setup (install/update binaries & models + configure PAM)"
+    echo "  2) Switch PAM liveness mode (blink / noblink / passive-and-blink)"
+    echo "  3) Enroll or manage face profile (with/without glasses)"
+    echo "  4) Remove CharoFaceUnlock from ${PAM_DIR}"
+    echo "  5) Exit"
+    read -r -p "Choice [1-5] (default: 1): " action
+    case "${action:-1}" in
+        1)
+            SKIP_INSTALL=false
+            ;;
+        2)
+            SKIP_INSTALL=true
+            ;;
+        3)
+            run_enroll_menu
+            exit 0
+            ;;
+        4)
+            remove_all_pam
+            exit 0
+            ;;
+        5)
+            exit 0
+            ;;
+        *)
+            echo "Invalid choice: ${action}" >&2
+            exit 2
+            ;;
+    esac
+fi
+
+if [[ "${SKIP_INSTALL}" == false ]]; then
+    "${ROOT_DIR}/packaging/install.sh"
+    systemctl restart faceunlockd
+fi
+
+if [[ -z "${MODE}" ]]; then
+    if [[ "${NON_INTERACTIVE}" == true ]]; then
+        MODE="blink"
+    else
+        prompt_liveness_mode
+    fi
+fi
+
+PAM_MODE_ARG="$(mode_to_pam_arg "${MODE}")"
+PAM_LINE="auth       sufficient   pam_faceunlock.so timeout=${TIMEOUT_MS} ${PAM_MODE_ARG}"
+
+SELECTED_SERVICES=()
+if [[ -n "${SERVICES_CSV}" ]]; then
+    IFS=',' read -ra SELECTED_SERVICES <<< "${SERVICES_CSV}"
+elif [[ "${NON_INTERACTIVE}" == true ]]; then
+    for svc in "kde" "polkit-1"; do
+        service_exists "${svc}" && SELECTED_SERVICES+=("${svc}")
+    done
+else
+    prompt_pam_services
+fi
+
+if [[ ${#SELECTED_SERVICES[@]} -eq 0 ]]; then
+    echo "No PAM services selected; nothing modified."
+    exit 0
+fi
+
+echo ""
+echo "Applying PAM configuration (${PAM_MODE_ARG}, timeout=${TIMEOUT_MS}ms):"
+for svc in "${SELECTED_SERVICES[@]}"; do
+    svc_trimmed="${svc// /}"
+    [[ -n "${svc_trimmed}" ]] && apply_to_pam_service "${svc_trimmed}" "${PAM_LINE}"
+done
+
+echo ""
+echo "Setup complete! Re-run 'sudo ./setup.sh' anytime to switch modes or remove PAM entries."

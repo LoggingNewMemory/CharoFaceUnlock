@@ -16,18 +16,21 @@
 
 use std::path::PathBuf;
 
-use faceunlock_core::{DEFAULT_SOCKET_PATH, MAX_AUTH_TIMEOUT_MS};
+use faceunlock_core::{AuthPolicy, DEFAULT_SOCKET_PATH, MAX_AUTH_TIMEOUT_MS};
 
 /// Default PAM authentication timeout in milliseconds (matches `IMPLEMENTATION.md`).
 pub const DEFAULT_PAM_TIMEOUT_MS: u64 = 5000;
 
 /// Parsed PAM module arguments from `/etc/pam.d/*`, e.g.:
-/// `auth sufficient pam_faceunlock.so timeout=5000 socket=/run/faceunlockd/faceunlockd.sock quiet`
+/// `auth sufficient pam_faceunlock.so timeout=5000 blink`
+/// `auth sufficient pam_faceunlock.so timeout=5000 noblink`
+/// `auth sufficient pam_faceunlock.so timeout=5000 policy=passive-and-blink`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PamModuleConfig {
     pub socket_path: PathBuf,
     pub timeout_ms: u64,
     pub quiet: bool,
+    pub policy: Option<AuthPolicy>,
 }
 
 impl Default for PamModuleConfig {
@@ -36,6 +39,7 @@ impl Default for PamModuleConfig {
             socket_path: PathBuf::from(DEFAULT_SOCKET_PATH),
             timeout_ms: DEFAULT_PAM_TIMEOUT_MS,
             quiet: false,
+            policy: None,
         }
     }
 }
@@ -49,6 +53,12 @@ impl PamModuleConfig {
             let arg = raw.as_ref().trim();
             if arg == "quiet" || arg == "silent" {
                 cfg.quiet = true;
+            } else if arg == "blink" {
+                cfg.policy = Some(AuthPolicy::Blink);
+            } else if arg == "noblink" || arg == "no_blink" || arg == "no-blink" {
+                cfg.policy = Some(AuthPolicy::Passive);
+            } else if let Some(val) = arg.strip_prefix("policy=") {
+                cfg.policy = parse_policy(val);
             } else if let Some(val) = arg.strip_prefix("timeout=") {
                 if let Ok(ms) = val.parse::<u64>() {
                     cfg.timeout_ms = ms.clamp(500, MAX_AUTH_TIMEOUT_MS);
@@ -63,6 +73,15 @@ impl PamModuleConfig {
     }
 }
 
+fn parse_policy(raw: &str) -> Option<AuthPolicy> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "passive" | "noblink" | "no-blink" => Some(AuthPolicy::Passive),
+        "blink" => Some(AuthPolicy::Blink),
+        "passive-and-blink" | "passive_and_blink" | "both" => Some(AuthPolicy::PassiveAndBlink),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,11 +92,19 @@ mod tests {
             "timeout=3000",
             "socket=/tmp/custom.sock",
             "quiet",
+            "noblink",
             "unknown_flag=1",
         ]);
         assert_eq!(cfg.timeout_ms, 3000);
         assert_eq!(cfg.socket_path, PathBuf::from("/tmp/custom.sock"));
         assert!(cfg.quiet);
+        assert_eq!(cfg.policy, Some(AuthPolicy::Passive));
+
+        let blink_cfg = PamModuleConfig::from_args(&["blink"]);
+        assert_eq!(blink_cfg.policy, Some(AuthPolicy::Blink));
+
+        let both_cfg = PamModuleConfig::from_args(&["policy=passive-and-blink"]);
+        assert_eq!(both_cfg.policy, Some(AuthPolicy::PassiveAndBlink));
     }
 
     #[test]

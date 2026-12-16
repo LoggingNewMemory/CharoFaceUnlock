@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use faceunlock_core::{AuthFailureReason, AuthRequest, IpcResponse, ProfileStore};
+use faceunlock_core::{AuthFailureReason, AuthPolicy, AuthRequest, IpcResponse, ProfileStore};
 use faceunlock_vision::{
     BlinkConfig, BlinkVerifier, CameraConfig, FaceDetector, FaceEmbedder, FaceMeshConfig,
     FaceMeshDetector, FrameSource, InferenceConfig, LandmarkDetector, LivenessDetector,
@@ -74,25 +74,32 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
             MobileFaceNetConfig::default(),
         )?;
 
-        let liveness = if matches!(
+        // Preload both passive anti-spoof and FaceMesh models when present so clients
+        // (PAM services / faceunlock-ctl) can choose blink vs no-blink per request.
+        let v2_path = models_dir.join("minifasnet_v2.onnx");
+        let v1se_path = models_dir.join("minifasnet_v1se.onnx");
+        let need_passive = matches!(
             config.policy,
             LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
-        ) {
+        );
+        let liveness = if need_passive || (v2_path.exists() && v1se_path.exists()) {
             Some(MiniFasNetEnsemble::from_files(
-                models_dir.join("minifasnet_v2.onnx"),
-                models_dir.join("minifasnet_v1se.onnx"),
+                &v2_path,
+                &v1se_path,
                 InferenceConfig::default(),
             )?)
         } else {
             None
         };
 
-        let landmarks = if matches!(
+        let facemesh_path = models_dir.join("facemesh.onnx");
+        let need_blink = matches!(
             config.policy,
             LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
-        ) {
+        );
+        let landmarks = if need_blink || facemesh_path.exists() {
             Some(FaceMeshDetector::from_file(
-                models_dir.join("facemesh.onnx"),
+                &facemesh_path,
                 FaceMeshConfig::default(),
             )?)
         } else {
@@ -101,7 +108,9 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
 
         info!(
             elapsed_ms = start.elapsed().as_millis(),
-            policy = ?config.policy,
+            default_policy = ?config.policy,
+            passive_ready = liveness.is_some(),
+            blink_ready = landmarks.is_some(),
             "Preloaded ONNX models into daemon memory"
         );
 
@@ -132,6 +141,11 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 };
             }
         };
+
+        let active_policy = request
+            .policy()
+            .map(resolve_policy)
+            .unwrap_or(self.config.policy);
 
         let enrolled = profile.embeddings();
         let blink_cfg = if profile.has_glasses() {
@@ -206,7 +220,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
 
             // Stage 1: Optional passive anti-spoofing first.
             if matches!(
-                self.config.policy,
+                active_policy,
                 LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
             ) && let Some(ref mut liveness) = models.liveness
             {
@@ -232,7 +246,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
 
             // Stage 2: Optional hardened eye-point blink verification.
             if matches!(
-                self.config.policy,
+                active_policy,
                 LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
             ) && let Some(ref mut lm_det) = models.landmarks
             {
@@ -271,7 +285,13 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             match live_emb.best_match_score(&enrolled) {
                 Ok(Some(sim)) if sim >= self.config.match_threshold => {
                     let elapsed_ms = started.elapsed().as_millis() as u64;
-                    info!(user = username, similarity = sim, elapsed_ms, "Face authentication succeeded");
+                    info!(
+                        user = username,
+                        policy = ?active_policy,
+                        similarity = sim,
+                        elapsed_ms,
+                        "Face authentication succeeded"
+                    );
                     return IpcResponse::AuthSuccess {
                         username: username.to_owned(),
                         similarity: sim,
@@ -296,7 +316,21 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
         } else {
             AuthFailureReason::Timeout
         };
-        info!(user = username, reason = ?reason, elapsed_ms = started.elapsed().as_millis(), "Face authentication failed");
+        info!(
+            user = username,
+            policy = ?active_policy,
+            reason = ?reason,
+            elapsed_ms = started.elapsed().as_millis(),
+            "Face authentication failed"
+        );
         IpcResponse::AuthFailed { reason }
+    }
+}
+
+fn resolve_policy(policy: AuthPolicy) -> LivenessPolicy {
+    match policy {
+        AuthPolicy::Passive => LivenessPolicy::Passive,
+        AuthPolicy::Blink => LivenessPolicy::Blink,
+        AuthPolicy::PassiveAndBlink => LivenessPolicy::PassiveAndBlink,
     }
 }

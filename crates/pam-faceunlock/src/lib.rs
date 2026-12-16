@@ -20,6 +20,7 @@ mod pam_ffi;
 
 use std::panic::catch_unwind;
 
+use faceunlock_core::AuthPolicy;
 use libc::{c_char, c_int};
 
 use crate::client::{DaemonClient, PamAuthDecision, UnixSocketDaemonClient};
@@ -48,13 +49,14 @@ pub unsafe extern "C" fn pam_sm_authenticate(
             return PAM_IGNORE;
         };
 
+        let prompt = match config.policy {
+            Some(AuthPolicy::Blink | AuthPolicy::PassiveAndBlink) => {
+                "Face unlock: look at the camera and blink..."
+            }
+            _ => "Face unlock: look at the camera...",
+        };
         unsafe {
-            pam_ffi::send_text_info(
-                pamh,
-                flags,
-                config.quiet,
-                "Face unlock: look at the camera...",
-            );
+            pam_ffi::send_text_info(pamh, flags, config.quiet, prompt);
         }
 
         let client = UnixSocketDaemonClient::new(config.clone());

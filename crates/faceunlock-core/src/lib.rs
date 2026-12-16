@@ -26,7 +26,7 @@ pub use embedding::{EMBEDDING_DIM, Embedding};
 pub use error::CoreError;
 pub use geometry::{BoundingBox, FaceDetection, FaceLandmarks5, Point2D};
 pub use ipc::{
-    AuthFailureReason, AuthRequest, DEFAULT_SOCKET_PATH, IpcRequest, IpcResponse,
+    AuthFailureReason, AuthPolicy, AuthRequest, DEFAULT_SOCKET_PATH, IpcRequest, IpcResponse,
     MAX_AUTH_TIMEOUT_MS, MAX_IPC_MESSAGE_BYTES, decode_payload, encode_frame, read_message,
     write_message,
 };

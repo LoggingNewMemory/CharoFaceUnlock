@@ -1,9 +1,15 @@
 #%PAM-1.0
 # Sample PAM configuration for KDE Screen Locker (/etc/pam.d/kde)
 # Always keep an active root TTY session open when editing /etc/pam.d/* files.
+#
+# Liveness options on pam_faceunlock.so:
+#   blink                    -> require eye-point blink (photo-proof)
+#   noblink                  -> hands-free passive MiniFASNet only (no blink)
+#   policy=passive-and-blink -> require both passive MiniFASNet and blink
+#   (omit to use faceunlockd's --policy default)
 
-auth       sufficient   pam_faceunlock.so timeout=5000
-auth       include      system-login
-account    include      system-login
-password   include      system-login
-session    include      system-login
+auth       sufficient   pam_faceunlock.so timeout=5000 blink
+auth       include      system-local-login
+account    include      system-local-login
+password   include      system-local-login
+session    include      system-local-login
