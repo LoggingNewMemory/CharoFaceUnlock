@@ -140,7 +140,7 @@ async fn handle_client<A: Authenticator + 'static>(
     let peer_pid = peer_cred.pid();
     debug!(uid = peer_uid, pid = ?peer_pid, "IPC connection accepted");
 
-    if !peer_policy.is_authorized(peer_uid) {
+    if !peer_policy.can_ping(peer_uid) {
         warn!(
             uid = peer_uid,
             pid = ?peer_pid,
@@ -178,13 +178,27 @@ async fn handle_client<A: Authenticator + 'static>(
             version: env!("CARGO_PKG_VERSION").to_owned(),
         },
         IpcRequest::Authenticate(auth_req) => {
-            match tokio::task::spawn_blocking(move || authenticator.authenticate(&auth_req)).await {
-                Ok(resp) => resp,
-                Err(join_err) => IpcResponse::AuthFailed {
-                    reason: AuthFailureReason::InternalError(format!(
-                        "inference task panicked: {join_err}"
-                    )),
-                },
+            if !peer_policy.can_authenticate(peer_uid, auth_req.username()) {
+                warn!(
+                    uid = peer_uid,
+                    pid = ?peer_pid,
+                    target = auth_req.username(),
+                    "Rejected cross-user authentication attempt via SO_PEERCRED"
+                );
+                IpcResponse::AuthFailed {
+                    reason: AuthFailureReason::Unauthorized,
+                }
+            } else {
+                match tokio::task::spawn_blocking(move || authenticator.authenticate(&auth_req))
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(join_err) => IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::InternalError(format!(
+                            "inference task panicked: {join_err}"
+                        )),
+                    },
+                }
             }
         }
     };

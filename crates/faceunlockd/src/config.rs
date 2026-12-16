@@ -76,7 +76,11 @@ pub struct DaemonCli {
     #[arg(long, default_value_t = 40.0)]
     pub min_luminance: f32,
 
-    /// Allow non-root local Unix socket peers (development/testing only; never enable in production).
+    /// Restrict IPC strictly to root peers (`uid == 0`); note this blocks unprivileged `kscreenlocker_greet`.
+    #[arg(long)]
+    pub root_only: bool,
+
+    /// Allow any local Unix socket peer to authenticate any user (development/testing only).
     #[arg(long)]
     pub allow_non_root: bool,
 }

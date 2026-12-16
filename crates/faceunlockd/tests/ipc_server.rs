@@ -175,3 +175,69 @@ async fn root_only_peer_cred_rejects_non_root_client() {
     let _ = tx.send(());
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn root_or_self_allows_ping_but_rejects_cross_user_auth() {
+    let sock_path = temp_socket_path("root_or_self");
+    let server = DaemonServer::bind(
+        &sock_path,
+        PeerAuthPolicy::RootOrSelf,
+        Arc::new(MockAuthenticator),
+    )
+    .expect("bind socket");
+
+    let (tx, rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        server
+            .serve_until(async {
+                let _ = rx.await;
+            })
+            .await
+            .expect("server exited cleanly");
+    });
+
+    // Ping succeeds for local users (needed for kscreenlocker_greet / health checks).
+    let sock1 = sock_path.clone();
+    let pong: IpcResponse = tokio::task::spawn_blocking(move || {
+        let mut stream = UnixStream::connect(&sock1).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write_message(&mut stream, &IpcRequest::Ping).unwrap();
+        read_message(&mut stream).unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(matches!(pong, IpcResponse::Pong { .. }));
+
+    // Attempting to authenticate "root" as a non-root UID must be rejected.
+    let is_root = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(2))
+                .map(|euid| euid == "0")
+        })
+        .unwrap_or(false);
+
+    if !is_root {
+        let sock2 = sock_path.clone();
+        let resp: IpcResponse = tokio::task::spawn_blocking(move || {
+            let mut stream = UnixStream::connect(&sock2).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let req = IpcRequest::Authenticate(AuthRequest::new("root", 3000).unwrap());
+            write_message(&mut stream, &req).unwrap();
+            read_message(&mut stream).unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            resp,
+            IpcResponse::AuthFailed {
+                reason: AuthFailureReason::Unauthorized
+            }
+        );
+    }
+
+    let _ = tx.send(());
+    task.await.unwrap();
+}

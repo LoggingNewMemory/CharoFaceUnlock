@@ -17,6 +17,7 @@ path = "src/main.rs"
 clap.workspace = true
 faceunlock-core.workspace = true
 faceunlock-vision.workspace = true
+libc.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
