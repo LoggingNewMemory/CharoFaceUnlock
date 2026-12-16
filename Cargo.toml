@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/faceunlock-core",
+    "crates/faceunlock-vision",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Kana Wesley Yamada"]
+
+[workspace.dependencies]
+faceunlock-core = { path = "crates/faceunlock-core" }
+faceunlock-vision = { path = "crates/faceunlock-vision" }
+
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+nalgebra = "0.35"
+ort = "2.0.0-rc.15"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+v4l = "0.14"
