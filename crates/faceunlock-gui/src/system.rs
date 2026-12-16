@@ -53,25 +53,6 @@ pub struct PamServiceEntry {
     pub raw_line: Option<String>,
 }
 
-/// One parsed authentication record from `journalctl -u faceunlockd`.
-#[derive(Debug, Clone)]
-pub struct AuthEvent {
-    pub title: String,
-    pub detail: String,
-    pub metrics: String,
-    pub outcome: AuthEventOutcome,
-    pub similarity: Option<f32>,
-    pub elapsed_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthEventOutcome {
-    Authenticated,
-    Fallback,
-    LowLight,
-    SpoofBlocked,
-}
-
 /// On-disk status of one required ONNX model.
 #[derive(Debug, Clone)]
 pub struct ModelStatus {
@@ -106,10 +87,8 @@ pub struct SystemSnapshot {
     pub total_models_mb: f64,
     pub pam_services: Vec<PamServiceEntry>,
     pub profile: ProfileSummary,
-    pub events: Vec<AuthEvent>,
     pub avg_similarity: Option<f32>,
     pub avg_unlock_secs: Option<f32>,
-    pub raw_logs: String,
 }
 
 /// Result returned from a live `IpcRequest::Authenticate` call.
@@ -385,7 +364,7 @@ impl LinuxSystemBackend {
         }
     }
 
-    fn read_journal_events(&self) -> (Vec<AuthEvent>, String) {
+    fn read_journal_metrics(&self) -> (Option<f32>, Option<f32>) {
         let output = Command::new("journalctl")
             .args([
                 "-u",
@@ -398,11 +377,10 @@ impl LinuxSystemBackend {
             .output();
 
         let Ok(out) = output else {
-            return (Vec::new(), "Unable to query journalctl.".to_string());
+            return (None, None);
         };
-        let raw = String::from_utf8_lossy(&out.stdout).to_string();
-        let events = parse_journal_events(&raw);
-        (events, raw)
+        let raw = String::from_utf8_lossy(&out.stdout);
+        parse_journal_metrics(&raw)
     }
 }
 
@@ -412,26 +390,7 @@ impl SystemBackend for LinuxSystemBackend {
         let (pam_services, active_policy, pam_timeout_ms) = self.inspect_pam_services();
         let (models_dir, models, total_models_mb) = self.inspect_models();
         let profile = self.inspect_profile();
-        let (events, raw_logs) = self.read_journal_events();
-
-        let sims: Vec<f32> = events.iter().filter_map(|e| e.similarity).collect();
-        let avg_similarity = if sims.is_empty() {
-            None
-        } else {
-            Some(sims.iter().sum::<f32>() / sims.len() as f32)
-        };
-
-        let times: Vec<u64> = events
-            .iter()
-            .filter(|e| e.outcome == AuthEventOutcome::Authenticated)
-            .filter_map(|e| e.elapsed_ms)
-            .collect();
-        let avg_unlock_secs = if times.is_empty() {
-            None
-        } else {
-            let avg_ms = times.iter().sum::<u64>() as f32 / times.len() as f32;
-            Some(avg_ms / 1000.0)
-        };
+        let (avg_similarity, avg_unlock_secs) = self.read_journal_metrics();
 
         let pam_so_size_kb = find_pam_so_size_kb();
 
@@ -448,10 +407,8 @@ impl SystemBackend for LinuxSystemBackend {
             total_models_mb,
             pam_services,
             profile,
-            events,
             avg_similarity,
             avg_unlock_secs,
-            raw_logs,
         }
     }
 
@@ -810,88 +767,40 @@ fn update_detected_policy(
     }
 }
 
-/// Parses recent `faceunlockd` authentication results from `journalctl --output=short-iso`.
-pub fn parse_journal_events(raw: &str) -> Vec<AuthEvent> {
-    let mut events = Vec::new();
-    for line in raw.lines().rev() {
-        let time_short = extract_time_label(line);
+/// Computes average cosine similarity and unlock duration (seconds) from `faceunlockd` logs.
+pub fn parse_journal_metrics(raw: &str) -> (Option<f32>, Option<f32>) {
+    let mut sims = Vec::new();
+    let mut times_ms = Vec::new();
+    for line in raw.lines() {
         if line.contains("Face authentication succeeded") {
-            let policy = extract_field(line, "policy=").unwrap_or("Unknown");
-            let sim = extract_field(line, "similarity=").and_then(|s| s.parse::<f32>().ok());
-            let ms = extract_field(line, "elapsed_ms=").and_then(|s| s.parse::<u64>().ok());
-            let metrics = match (sim, ms) {
-                (Some(s), Some(m)) => format!("{s:.3} · {:.2}s", m as f32 / 1000.0),
-                (Some(s), None) => format!("{s:.3}"),
-                (None, Some(m)) => format!("{m}ms"),
-                (None, None) => "OK".to_string(),
-            };
-            events.push(AuthEvent {
-                title: "Face Unlock Authentication".to_string(),
-                detail: format!("{time_short} · {}", humanize_policy(policy)),
-                metrics,
-                outcome: AuthEventOutcome::Authenticated,
-                similarity: sim,
-                elapsed_ms: ms,
-            });
-        } else if line.contains("Low-light") || line.contains("LowLight") {
-            events.push(AuthEvent {
-                title: "Low-Light Fallback".to_string(),
-                detail: format!("{time_short} · Ambient luminance below threshold"),
-                metrics: "Fallback".to_string(),
-                outcome: AuthEventOutcome::LowLight,
-                similarity: None,
-                elapsed_ms: None,
-            });
-        } else if line.contains("SpoofDetected") {
-            events.push(AuthEvent {
-                title: "Spoof Attempt Rejected".to_string(),
-                detail: format!("{time_short} · Anti-spoofing gate triggered"),
-                metrics: "Blocked".to_string(),
-                outcome: AuthEventOutcome::SpoofBlocked,
-                similarity: None,
-                elapsed_ms: None,
-            });
-        } else if line.contains("authentication failed") || line.contains("timed out") {
-            let reason = extract_field(line, "reason=").unwrap_or("Timeout");
-            events.push(AuthEvent {
-                title: "Authentication Fallback".to_string(),
-                detail: format!("{time_short} · {reason}"),
-                metrics: "Fallback".to_string(),
-                outcome: AuthEventOutcome::Fallback,
-                similarity: None,
-                elapsed_ms: None,
-            });
-        }
-        if events.len() >= 12 {
-            break;
+            if let Some(sim) =
+                extract_field(line, "similarity=").and_then(|s| s.parse::<f32>().ok())
+            {
+                sims.push(sim);
+            }
+            if let Some(ms) = extract_field(line, "elapsed_ms=").and_then(|s| s.parse::<u64>().ok())
+            {
+                times_ms.push(ms);
+            }
         }
     }
-    events
-}
-
-fn extract_time_label(line: &str) -> String {
-    if let Some(first) = line.split_whitespace().next()
-        && let Some((_, rest)) = first.split_once('T')
-        && rest.len() >= 5
-    {
-        return rest[..5].to_string();
-    }
-    "Recent".to_string()
+    let avg_sim = if sims.is_empty() {
+        None
+    } else {
+        Some(sims.iter().sum::<f32>() / sims.len() as f32)
+    };
+    let avg_secs = if times_ms.is_empty() {
+        None
+    } else {
+        Some((times_ms.iter().sum::<u64>() as f32 / times_ms.len() as f32) / 1000.0)
+    };
+    (avg_sim, avg_secs)
 }
 
 fn extract_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let idx = line.find(key)?;
     let rest = &line[idx + key.len()..];
     rest.split_whitespace().next()
-}
-
-fn humanize_policy(raw: &str) -> &str {
-    match raw {
-        "PassiveAndBlink" => "Passive + Blink",
-        "Blink" => "Blink Only",
-        "Passive" => "No Blink (Passive)",
-        other => other,
-    }
 }
 
 #[cfg(test)]
@@ -912,16 +821,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_journal_success_and_timeout_events() {
+    fn parses_journal_average_metrics() {
         let sample = "\
-2026-12-16T14:48:32+07:00 host faceunlockd[894]: 2026-12-16T07:48:32Z INFO faceunlockd::authenticator: Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.8945 elapsed_ms=1420
-2026-12-16T14:50:12+07:00 host faceunlockd[894]: 2026-12-16T07:50:12Z WARN faceunlockd::authenticator: Face authentication failed reason=Timeout
+2026-12-16T14:48:32+07:00 host faceunlockd[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.800 elapsed_ms=1000
+2026-12-16T14:50:12+07:00 host faceunlockd[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.900 elapsed_ms=2000
 ";
-        let events = parse_journal_events(sample);
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].outcome, AuthEventOutcome::Fallback);
-        assert_eq!(events[1].outcome, AuthEventOutcome::Authenticated);
-        assert!((events[1].similarity.unwrap() - 0.8945).abs() < 1e-4);
-        assert_eq!(events[1].elapsed_ms, Some(1420));
+        let (avg_sim, avg_secs) = parse_journal_metrics(sample);
+        assert!((avg_sim.unwrap() - 0.85).abs() < 1e-4);
+        assert!((avg_secs.unwrap() - 1.5).abs() < 1e-4);
     }
 }

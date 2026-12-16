@@ -26,7 +26,7 @@ use faceunlock_core::{Appearance, AuthPolicy, PoseTarget};
 
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
 use crate::camera_preview::CameraMode;
-use crate::system::{AuthEventOutcome, policy_label};
+use crate::system::policy_label;
 use crate::theme::{
     Palette, PillTone, card_frame, font_regular, font_semibold, mono_chip, primary_button,
     radio_mode_card, secondary_button, small_primary_button, soft_divider, split_row, status_pill,
@@ -717,75 +717,6 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
     }
 }
 
-fn render_recent_events_card(app: &CharoGuiApp, ui: &mut Ui, max_rows: usize) {
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.label(
-            RichText::new("Recent Authentication Events")
-                .font(font_semibold(15.5))
-                .color(Palette::TEXT_PRIMARY),
-        );
-        ui.label(
-            RichText::new("Local faceunlockd systemd journal")
-                .font(font_regular(11.5))
-                .color(Palette::TEXT_SECONDARY),
-        );
-        ui.add_space(10.0);
-
-        if app.snapshot.events.is_empty() {
-            ui.label(
-                RichText::new("No authentication events recorded yet in this boot journal.")
-                    .font(font_regular(12.5))
-                    .color(Palette::TEXT_MUTED),
-            );
-            return;
-        }
-
-        let slice_len = app.snapshot.events.len().min(max_rows);
-        for (i, ev) in app.snapshot.events.iter().take(slice_len).enumerate() {
-            split_row(
-                ui,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new(&ev.title)
-                                .font(font_semibold(13.0))
-                                .color(Palette::TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            RichText::new(&ev.detail)
-                                .font(font_regular(11.5))
-                                .color(Palette::TEXT_SECONDARY),
-                        );
-                    });
-                },
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (badge_text, tone) = match ev.outcome {
-                        AuthEventOutcome::Authenticated => ("Authenticated", PillTone::Emerald),
-                        AuthEventOutcome::Fallback => ("Fallback", PillTone::Error),
-                        AuthEventOutcome::LowLight => ("Low Light", PillTone::Gold),
-                        AuthEventOutcome::SpoofBlocked => ("Spoof Blocked", PillTone::Error),
-                    };
-                    status_pill(ui, badge_text, tone, false);
-                    ui.label(
-                        RichText::new(&ev.metrics)
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
-                    );
-                },
-            );
-
-            if i + 1 < slice_len {
-                ui.add_space(6.0);
-                soft_divider(ui);
-                ui.add_space(6.0);
-            }
-        }
-    });
-}
-
 fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
     let mut trigger_restart = false;
     let mut trigger_refresh = false;
@@ -1150,48 +1081,12 @@ fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_page_title(
         ui,
         "Daemon & Models",
-        "Inspect faceunlockd IPC status, ONNX Runtime model weights, and live systemd logs.",
+        "Inspect faceunlockd IPC status and ONNX Runtime model weights.",
     );
     render_banner_if_any(app, ui);
     ui.add_space(14.0);
 
     render_daemon_models_card(app, ui);
-    ui.add_space(16.0);
-    render_recent_events_card(app, ui, 10);
-    ui.add_space(16.0);
-
-    let mut refresh = false;
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        split_row(
-            ui,
-            |ui| {
-                ui.label(
-                    RichText::new("Raw faceunlockd Journal")
-                        .font(font_semibold(15.0))
-                        .color(Palette::TEXT_PRIMARY),
-                );
-            },
-            |ui| {
-                if secondary_button(ui, "Refresh").clicked() {
-                    refresh = true;
-                }
-            },
-        );
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical()
-            .max_height(220.0)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(&app.snapshot.raw_logs)
-                        .font(font_regular(11.5))
-                        .color(Palette::TEXT_SECONDARY),
-                );
-            });
-    });
-    if refresh {
-        app.queue_command(AppCommand::RefreshSnapshot);
-    }
 }
 
 // ---------------------------------------------------------------------------
