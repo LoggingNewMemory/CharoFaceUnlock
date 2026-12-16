@@ -254,7 +254,7 @@ Add `pam_faceunlock.so` as `sufficient` at the top of the `auth` stack so passwo
 
 * \[x\] **Phase 2 (Anti-Spoof & Recognition):** Integrate MiniFASNetV2/V1SE ensemble and MobileFaceNet ONNX inference via `ort`.
 
-* \[ \] **Phase 3 (Enrollment CLI):** Build `faceunlock-ctl` with EAR blink detection and 4-direction head pose state machine.
+* \[x\] **Phase 3 (Enrollment CLI):** Build `faceunlock-ctl` with EAR blink detection and 4-direction head pose state machine.
 
 * \[ \] **Phase 4 (Daemon & IPC):** Build `faceunlockd` with Unix Domain Socket server, `SO_PEERCRED` verification, and `/var/lib/faceunlockd` storage.
 

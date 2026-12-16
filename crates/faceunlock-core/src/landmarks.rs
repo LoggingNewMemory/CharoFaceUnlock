@@ -14,6 +14,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::CoreError;
 use crate::geometry::Point2D;
 
@@ -26,6 +28,60 @@ pub const FACEMESH_LANDMARK_COUNT: usize = 468;
 const MP_LEFT_EYE_IDX: [usize; 8] = [33, 160, 159, 158, 133, 153, 145, 144];
 const MP_RIGHT_EYE_IDX: [usize; 8] = [362, 385, 386, 387, 263, 373, 374, 380];
 const MP_NOSE_TIP_IDX: usize = 1;
+const MP_FOREHEAD_IDX: usize = 10;
+const MP_CHIN_IDX: usize = 152;
+const MP_LEFT_EYE_OUTER_IDX: usize = 33;
+const MP_RIGHT_EYE_OUTER_IDX: usize = 263;
+const MP_LEFT_CHEEK_IDX: usize = 234;
+const MP_RIGHT_CHEEK_IDX: usize = 454;
+
+/// Estimated 3D head orientation angles in degrees from the user's perspective:
+/// - `yaw_deg`: negative = user looking left, positive = user looking right
+/// - `pitch_deg`: positive = user looking up, negative = user looking down
+/// - `roll_deg`: clockwise tilt in image coordinates
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HeadPose {
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub roll_deg: f32,
+}
+
+/// The 5 spatial enrollment orientations (`Center + 4 Directions`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PoseTarget {
+    Center,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl PoseTarget {
+    /// Canonical enrollment sequence matching `IMPLEMENTATION.md`.
+    pub const ALL: [Self; 5] = [Self::Center, Self::Up, Self::Down, Self::Left, Self::Right];
+
+    /// Human-readable instruction prompt for CLI/UI display.
+    pub const fn prompt(self) -> &'static str {
+        match self {
+            Self::Center => "Look straight ahead (Center)",
+            Self::Up => "Tilt your head slightly UP",
+            Self::Down => "Tilt your head slightly DOWN",
+            Self::Left => "Turn your head slightly LEFT",
+            Self::Right => "Turn your head slightly RIGHT",
+        }
+    }
+
+    /// Returns `true` if `pose` satisfies the angular criteria for this orientation.
+    pub fn matches(self, pose: HeadPose) -> bool {
+        match self {
+            Self::Center => pose.yaw_deg.abs() < 8.0 && pose.pitch_deg.abs() < 8.0,
+            Self::Up => pose.pitch_deg > 15.0,
+            Self::Down => pose.pitch_deg < -15.0,
+            Self::Left => pose.yaw_deg < -18.0,
+            Self::Right => pose.yaw_deg > 18.0,
+        }
+    }
+}
 
 /// Encapsulated 468-point MediaPipe Face Mesh landmarks in image pixel coordinates
 /// (with relative `z` depth per landmark).
@@ -96,6 +152,53 @@ impl FaceMesh468 {
     pub fn average_ear(&self) -> f32 {
         0.5 * (self.left_eye_aspect_ratio() + self.right_eye_aspect_ratio())
     }
+
+    /// Estimates 3D head orientation (`yaw_deg`, `pitch_deg`, `roll_deg`) from the 3D mesh.
+    ///
+    /// Convention (user's perspective):
+    /// - `yaw_deg < 0`: looking left, `yaw_deg > 0`: looking right
+    /// - `pitch_deg > 0`: looking up, `pitch_deg < 0`: looking down
+    pub fn estimate_head_pose(&self) -> HeadPose {
+        let eye_l = self.points[MP_LEFT_EYE_OUTER_IDX];
+        let eye_r = self.points[MP_RIGHT_EYE_OUTER_IDX];
+        let z_eye_l = self.depths[MP_LEFT_EYE_OUTER_IDX];
+        let z_eye_r = self.depths[MP_RIGHT_EYE_OUTER_IDX];
+
+        let cheek_l = self.points[MP_LEFT_CHEEK_IDX];
+        let cheek_r = self.points[MP_RIGHT_CHEEK_IDX];
+        let z_cheek_l = self.depths[MP_LEFT_CHEEK_IDX];
+        let z_cheek_r = self.depths[MP_RIGHT_CHEEK_IDX];
+
+        let eye_dx = eye_r.x - eye_l.x;
+        let eye_dy = eye_r.y - eye_l.y;
+        let eye_dz = z_eye_r - z_eye_l;
+        let yaw_eye = (-eye_dz).atan2(eye_dx.hypot(eye_dy)).to_degrees();
+
+        let cheek_dx = cheek_r.x - cheek_l.x;
+        let cheek_dy = cheek_r.y - cheek_l.y;
+        let cheek_dz = z_cheek_r - z_cheek_l;
+        let yaw_cheek = (-cheek_dz).atan2(cheek_dx.hypot(cheek_dy)).to_degrees();
+
+        let yaw_deg = 0.5 * (yaw_eye + yaw_cheek);
+
+        let forehead = self.points[MP_FOREHEAD_IDX];
+        let chin = self.points[MP_CHIN_IDX];
+        let z_forehead = self.depths[MP_FOREHEAD_IDX];
+        let z_chin = self.depths[MP_CHIN_IDX];
+
+        let vert_dx = chin.x - forehead.x;
+        let vert_dy = chin.y - forehead.y;
+        let vert_dz = z_chin - z_forehead;
+        let pitch_deg = (-vert_dz).atan2(vert_dy.hypot(vert_dx)).to_degrees();
+
+        let roll_deg = eye_dy.atan2(eye_dx).to_degrees();
+
+        HeadPose {
+            yaw_deg,
+            pitch_deg,
+            roll_deg,
+        }
+    }
 }
 
 fn compute_8pt_ear(points: &[Point2D], idx: [usize; 8]) -> f32 {
@@ -161,5 +264,37 @@ mod tests {
         assert!((open.average_ear() - 0.30).abs() < 1e-5);
         assert!((closed.average_ear() - 0.10).abs() < 1e-5);
         assert_eq!(open.nose_tip(), Point2D::new(45.0, 80.0));
+    }
+
+    #[test]
+    fn head_pose_matches_all_five_enrollment_targets() {
+        let center = HeadPose {
+            yaw_deg: 2.0,
+            pitch_deg: -3.0,
+            roll_deg: 0.0,
+        };
+        assert!(PoseTarget::Center.matches(center));
+        assert!(!PoseTarget::Left.matches(center));
+
+        assert!(PoseTarget::Up.matches(HeadPose {
+            yaw_deg: 0.0,
+            pitch_deg: 20.0,
+            roll_deg: 0.0,
+        }));
+        assert!(PoseTarget::Down.matches(HeadPose {
+            yaw_deg: 0.0,
+            pitch_deg: -20.0,
+            roll_deg: 0.0,
+        }));
+        assert!(PoseTarget::Left.matches(HeadPose {
+            yaw_deg: -22.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+        }));
+        assert!(PoseTarget::Right.matches(HeadPose {
+            yaw_deg: 22.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+        }));
     }
 }

@@ -35,4 +35,16 @@ pub enum CoreError {
 
     #[error("cannot normalize or compare a zero-norm vector")]
     ZeroNormVector,
+
+    #[error("invalid username '{0}': must be 1..=64 ASCII alphanumeric, '_', '-', or '.' characters")]
+    InvalidUsername(String),
+
+    #[error("cannot create a user profile with zero embeddings")]
+    EmptyProfile,
+
+    #[error("profile I/O error: {0}")]
+    ProfileIo(String),
+
+    #[error("profile serialization error: {0}")]
+    ProfileSerialization(String),
 }

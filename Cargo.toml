@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/faceunlock-core",
     "crates/faceunlock-vision",
+    "crates/faceunlock-ctl",
 ]
 
 [workspace.package]
@@ -15,6 +16,8 @@ authors = ["Kana Wesley Yamada"]
 faceunlock-core = { path = "crates/faceunlock-core" }
 faceunlock-vision = { path = "crates/faceunlock-vision" }
 
+bincode = "1.3"
+clap = { version = "4.6", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 nalgebra = "0.35"
 ort = "2.0.0-rc.15"

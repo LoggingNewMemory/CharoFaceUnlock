@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+bincode.workspace = true
 nalgebra.workspace = true
 serde.workspace = true
 thiserror.workspace = true

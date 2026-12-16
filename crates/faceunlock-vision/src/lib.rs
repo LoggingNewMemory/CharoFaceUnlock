@@ -17,6 +17,7 @@
 pub mod align;
 pub mod blink;
 pub mod camera;
+pub mod enrollment;
 pub mod error;
 pub mod facemesh;
 pub mod frame;
@@ -30,6 +31,7 @@ pub mod yunet;
 pub use align::{ARCFACE_IMAGE_SIZE, align_face_112, warp_affine_bilinear};
 pub use blink::{BlinkConfig, BlinkObservation, BlinkState, BlinkVerifier};
 pub use camera::{CameraConfig, V4lCamera};
+pub use enrollment::{EnrollmentConfig, EnrollmentSession, EnrollmentStage, EnrollmentStep};
 pub use error::VisionError;
 pub use facemesh::{
     FACEMESH_DEFAULT_MARGIN, FACEMESH_INPUT_SIZE, FaceMeshConfig, FaceMeshDetector,
