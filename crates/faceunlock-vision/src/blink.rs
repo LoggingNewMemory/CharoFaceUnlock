@@ -64,6 +64,20 @@ impl Default for BlinkConfig {
     }
 }
 
+impl BlinkConfig {
+    /// Preset tuned for users wearing eyeglasses, where frame rims and lens reflections
+    /// partially dampen upper-eyelid EAR drop while still staying well below static-photo floors.
+    pub fn for_glasses() -> Self {
+        Self {
+            min_open_ear: 0.16,
+            close_ratio: 0.83,
+            deep_close_ratio: 0.77,
+            open_ratio: 0.85,
+            ..Self::default()
+        }
+    }
+}
+
 /// Current state of the hardened symmetrical blink state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlinkState {

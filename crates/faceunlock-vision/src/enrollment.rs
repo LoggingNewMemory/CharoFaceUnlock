@@ -16,7 +16,7 @@
 
 use std::time::{Duration, Instant};
 
-use faceunlock_core::{EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget};
+use faceunlock_core::{Appearance, EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget};
 
 use crate::blink::{BlinkConfig, BlinkObservation, BlinkVerifier};
 use crate::error::VisionError;
@@ -44,6 +44,8 @@ pub struct EnrollmentConfig {
     pub frames_per_pose: usize,
     /// Minimum delay between consecutive embedding captures for the same pose (default `250ms`).
     pub min_sample_interval: Duration,
+    /// Appearance tag applied to all embeddings captured in this session (`Standard` or `WithGlasses`).
+    pub appearance: Appearance,
     /// Hardened blink verifier configuration used in State 1.
     pub blink: BlinkConfig,
 }
@@ -59,6 +61,7 @@ impl Default for EnrollmentConfig {
             min_face_height_ratio: 0.18,
             frames_per_pose: 3,
             min_sample_interval: Duration::from_millis(250),
+            appearance: Appearance::Standard,
             blink: BlinkConfig::default(),
         }
     }
@@ -337,10 +340,14 @@ where
             });
         }
 
-        // Capture L2-normalized 512-d embedding for this orientation.
+        // Capture L2-normalized 512-d embedding tagged with pose & appearance.
         let aligned = frame.align_face_112(face)?;
         let embedding = self.embedder.extract(&aligned)?;
-        self.entries.push(EnrolledEmbedding::new(target, embedding));
+        self.entries.push(EnrolledEmbedding::with_appearance(
+            target,
+            self.config.appearance,
+            embedding,
+        ));
         self.last_capture_at = Some(now);
 
         let next_captured = captured_for_pose + 1;

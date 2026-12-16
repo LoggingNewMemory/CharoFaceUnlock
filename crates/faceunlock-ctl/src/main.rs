@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use clap::Parser;
 
 use crate::cli::{Cli, Command};
-use crate::commands::RuntimePaths;
+use crate::commands::{EnrollOptions, RuntimePaths};
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -43,15 +43,21 @@ fn main() -> ExitCode {
     let result: Result<bool, Box<dyn std::error::Error>> = match cli.command {
         Command::Enroll {
             username,
+            glasses,
+            no_prompt,
             frames_per_pose,
             timeout_secs,
             no_passive_liveness,
         } => commands::run_enroll(
             &paths,
             &username,
-            frames_per_pose,
-            timeout_secs,
-            no_passive_liveness,
+            &EnrollOptions {
+                glasses,
+                no_prompt,
+                frames_per_pose,
+                timeout_secs,
+                no_passive_liveness,
+            },
         )
         .map(|()| true),
         Command::Verify {
@@ -61,7 +67,9 @@ fn main() -> ExitCode {
             timeout_ms,
         } => commands::run_verify(&paths, &username, policy.into(), threshold, timeout_ms),
         Command::List => commands::run_list(&cli.data_dir).map(|()| true),
-        Command::Remove { username } => commands::run_remove(&cli.data_dir, &username).map(|()| true),
+        Command::Remove { username, glasses } => {
+            commands::run_remove(&cli.data_dir, &username, glasses).map(|()| true)
+        }
     };
 
     match result {

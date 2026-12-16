@@ -27,6 +27,6 @@ pub use geometry::{BoundingBox, FaceDetection, FaceLandmarks5, Point2D};
 pub use landmarks::{FACEMESH_LANDMARK_COUNT, FaceMesh468, HeadPose, PoseTarget};
 pub use math::{ARCFACE_REF_112, Affine2x3, cosine_similarity, l2_normalize};
 pub use profile::{
-    BinaryFileProfileStore, DEFAULT_USERS_DIR, EnrolledEmbedding, ProfileStore, UserProfile,
-    validate_username,
+    Appearance, BinaryFileProfileStore, DEFAULT_USERS_DIR, EnrolledEmbedding, ProfileStore,
+    UserProfile, validate_username,
 };

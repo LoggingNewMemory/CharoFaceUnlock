@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -29,23 +30,63 @@ use crate::landmarks::PoseTarget;
 /// Default system directory for persisted enrolled user embedding profiles.
 pub const DEFAULT_USERS_DIR: &str = "/var/lib/faceunlockd/users";
 
-const PROFILE_FORMAT_VERSION: u32 = 1;
+const PROFILE_FORMAT_VERSION: u32 = 2;
 
-/// One L2-normalized embedding tagged with the head orientation captured during enrollment.
+/// Appearance variant tagged on enrolled embeddings (supports separate without-glasses and
+/// with-glasses data inside a single user profile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Appearance {
+    #[default]
+    Standard,
+    WithGlasses,
+}
+
+impl fmt::Display for Appearance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Standard => f.write_str("standard"),
+            Self::WithGlasses => f.write_str("glasses"),
+        }
+    }
+}
+
+/// One L2-normalized embedding tagged with its enrolled head orientation and appearance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnrolledEmbedding {
     pose: PoseTarget,
+    appearance: Appearance,
     embedding: Embedding,
 }
 
 impl EnrolledEmbedding {
     pub const fn new(pose: PoseTarget, embedding: Embedding) -> Self {
-        Self { pose, embedding }
+        Self {
+            pose,
+            appearance: Appearance::Standard,
+            embedding,
+        }
+    }
+
+    pub const fn with_appearance(
+        pose: PoseTarget,
+        appearance: Appearance,
+        embedding: Embedding,
+    ) -> Self {
+        Self {
+            pose,
+            appearance,
+            embedding,
+        }
     }
 
     #[inline]
     pub const fn pose(&self) -> PoseTarget {
         self.pose
+    }
+
+    #[inline]
+    pub const fn appearance(&self) -> Appearance {
+        self.appearance
     }
 
     #[inline]
@@ -55,6 +96,9 @@ impl EnrolledEmbedding {
 }
 
 /// Persisted facial identity profile for a single Linux user (zero raw image data).
+///
+/// Can hold embeddings for both [`Appearance::Standard`] (without glasses) and
+/// [`Appearance::WithGlasses`] so authentication works seamlessly either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserProfile {
     version: u32,
@@ -74,10 +118,7 @@ impl UserProfile {
         if embeddings.is_empty() {
             return Err(CoreError::EmptyProfile);
         }
-        let created_unix_secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let created_unix_secs = now_unix_secs();
 
         Ok(Self {
             version: PROFILE_FORMAT_VERSION,
@@ -107,7 +148,50 @@ impl UserProfile {
         &self.embeddings
     }
 
-    /// Collects the unit-normalized [`Embedding`] vectors for identity matching.
+    /// Returns the number of enrolled embeddings stored for `appearance`.
+    pub fn count_for_appearance(&self, appearance: Appearance) -> usize {
+        self.embeddings
+            .iter()
+            .filter(|e| e.appearance == appearance)
+            .count()
+    }
+
+    /// Returns `true` if this profile includes enrolled embeddings with glasses.
+    pub fn has_glasses(&self) -> bool {
+        self.count_for_appearance(Appearance::WithGlasses) > 0
+    }
+
+    /// Replaces all embeddings matching `appearance` with `new_entries`, preserving all
+    /// embeddings from other appearances (e.g. adding glasses data without erasing standard data).
+    pub fn upsert_appearance(
+        &mut self,
+        appearance: Appearance,
+        new_entries: Vec<EnrolledEmbedding>,
+    ) -> Result<(), CoreError> {
+        if new_entries.is_empty() {
+            return Err(CoreError::EmptyProfile);
+        }
+        self.embeddings.retain(|e| e.appearance != appearance);
+        for entry in new_entries {
+            self.embeddings.push(EnrolledEmbedding::with_appearance(
+                entry.pose,
+                appearance,
+                entry.embedding,
+            ));
+        }
+        self.created_unix_secs = now_unix_secs();
+        Ok(())
+    }
+
+    /// Removes all embeddings for `appearance`. Returns `Ok(true)` if remaining embeddings still
+    /// form a valid non-empty profile, or `Ok(false)` if removing `appearance` leaves the profile
+    /// empty (in which case the caller should delete the profile from storage).
+    pub fn remove_appearance(&mut self, appearance: Appearance) -> bool {
+        self.embeddings.retain(|e| e.appearance != appearance);
+        !self.embeddings.is_empty()
+    }
+
+    /// Collects all unit-normalized [`Embedding`] vectors across all enrolled appearances.
     pub fn embeddings(&self) -> Vec<Embedding> {
         self.embeddings
             .iter()
@@ -119,6 +203,25 @@ impl UserProfile {
     pub fn best_similarity(&self, live: &Embedding) -> Result<Option<f32>, CoreError> {
         live.best_match_score(self.embeddings.iter().map(|e| &e.embedding))
     }
+
+    /// Computes the highest cosine similarity along with the matching [`Appearance`] and [`PoseTarget`].
+    pub fn best_match(&self, live: &Embedding) -> Result<Option<(f32, Appearance, PoseTarget)>, CoreError> {
+        let mut best: Option<(f32, Appearance, PoseTarget)> = None;
+        for entry in &self.embeddings {
+            let sim = live.similarity(&entry.embedding)?;
+            if best.is_none_or(|(prev, _, _)| sim > prev) {
+                best = Some((sim, entry.appearance, entry.pose));
+            }
+        }
+        Ok(best)
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Validates a Linux username against path traversal and control characters.
@@ -297,22 +400,46 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp_dir);
 
         let store = BinaryFileProfileStore::new(&tmp_dir);
-        let emb = Embedding::from_raw(&[1.0, 2.0, 3.0]).unwrap();
-        let profile = UserProfile::new(
+        let emb_std = Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap();
+        let emb_glasses = Embedding::from_raw(&[0.0, 1.0, 0.0]).unwrap();
+
+        let mut profile = UserProfile::new(
             "yamada",
-            vec![EnrolledEmbedding::new(PoseTarget::Center, emb.clone())],
+            vec![EnrolledEmbedding::new(PoseTarget::Center, emb_std.clone())],
         )
         .unwrap();
+        assert!(!profile.has_glasses());
+
+        // Merge with-glasses appearance without overwriting standard embeddings
+        profile
+            .upsert_appearance(
+                Appearance::WithGlasses,
+                vec![EnrolledEmbedding::with_appearance(
+                    PoseTarget::Center,
+                    Appearance::WithGlasses,
+                    emb_glasses.clone(),
+                )],
+            )
+            .unwrap();
+        assert!(profile.has_glasses());
+        assert_eq!(profile.count_for_appearance(Appearance::Standard), 1);
+        assert_eq!(profile.count_for_appearance(Appearance::WithGlasses), 1);
 
         let saved_path = store.save(&profile).unwrap();
         let mode = fs::metadata(&saved_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "profile file must have strict 0600 permissions");
 
-        let loaded = store.load("yamada").unwrap();
+        let mut loaded = store.load("yamada").unwrap();
         assert_eq!(loaded.username(), "yamada");
-        assert_eq!(loaded.entries().len(), 1);
-        assert_eq!(loaded.entries()[0].pose(), PoseTarget::Center);
-        assert!((loaded.best_similarity(&emb).unwrap().unwrap() - 1.0).abs() < 1e-6);
+        assert_eq!(loaded.entries().len(), 2);
+        let (sim, matched_app, _) = loaded.best_match(&emb_glasses).unwrap().unwrap();
+        assert!((sim - 1.0).abs() < 1e-6);
+        assert_eq!(matched_app, Appearance::WithGlasses);
+
+        // Removing only glasses keeps standard profile intact
+        assert!(loaded.remove_appearance(Appearance::WithGlasses));
+        assert!(!loaded.has_glasses());
+        assert_eq!(loaded.count_for_appearance(Appearance::Standard), 1);
 
         assert_eq!(store.list_users().unwrap(), vec!["yamada".to_string()]);
 

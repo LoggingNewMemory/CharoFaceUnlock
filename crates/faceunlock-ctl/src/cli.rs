@@ -86,11 +86,19 @@ pub enum Command {
         /// Linux username to enroll.
         username: String,
 
+        /// Enroll (or update) the alternate 'with glasses' appearance and merge into the user's profile.
+        #[arg(long)]
+        glasses: bool,
+
+        /// Do not interactively prompt to enroll a second 'with glasses' appearance after standard enrollment.
+        #[arg(long)]
+        no_prompt: bool,
+
         /// Embeddings captured per pose (default: 3, yielding 15 total across 5 poses).
         #[arg(long, default_value_t = 3)]
         frames_per_pose: usize,
 
-        /// Maximum enrollment duration in seconds before timing out.
+        /// Maximum enrollment duration in seconds per appearance before timing out.
         #[arg(long, default_value_t = 90)]
         timeout_secs: u64,
 
@@ -120,9 +128,13 @@ pub enum Command {
     /// List all enrolled users and their embedding counts.
     List,
 
-    /// Remove an enrolled user's profile from disk.
+    /// Remove an enrolled user's profile (or only their glasses appearance) from disk.
     Remove {
         /// Enrolled username to remove.
         username: String,
+
+        /// Remove only the 'with glasses' appearance, keeping standard embeddings.
+        #[arg(long)]
+        glasses: bool,
     },
 }

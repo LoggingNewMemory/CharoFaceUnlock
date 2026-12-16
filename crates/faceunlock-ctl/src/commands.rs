@@ -19,13 +19,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use faceunlock_core::{
-    BinaryFileProfileStore, PoseTarget, ProfileStore, UserProfile, validate_username,
+    Appearance, BinaryFileProfileStore, EnrolledEmbedding, PoseTarget, ProfileStore, UserProfile,
+    validate_username,
 };
 use faceunlock_vision::{
-    AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, CameraConfig, EnrollmentConfig,
-    EnrollmentSession, EnrollmentStep, FaceMeshConfig, FaceMeshDetector, FrameAuthOutcome,
-    FrameSource, InferenceConfig, LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig,
-    MobileFaceNetEmbedder, V4lCamera, YuNetConfig, YuNetDetector,
+    AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, BlinkConfig, CameraConfig,
+    EnrollmentConfig, EnrollmentSession, EnrollmentStep, FaceMeshConfig, FaceMeshDetector,
+    FrameAuthOutcome, FrameSource, InferenceConfig, LivenessPolicy, MiniFasNetEnsemble,
+    MobileFaceNetConfig, MobileFaceNetEmbedder, V4lCamera, YuNetConfig, YuNetDetector,
 };
 
 pub struct RuntimePaths<'a> {
@@ -34,22 +35,84 @@ pub struct RuntimePaths<'a> {
     pub device: &'a Path,
 }
 
+pub struct EnrollOptions {
+    pub glasses: bool,
+    pub no_prompt: bool,
+    pub frames_per_pose: usize,
+    pub timeout_secs: u64,
+    pub no_passive_liveness: bool,
+}
+
 pub fn run_enroll(
     paths: &RuntimePaths<'_>,
     username: &str,
-    frames_per_pose: usize,
-    timeout_secs: u64,
-    no_passive_liveness: bool,
+    opts: &EnrollOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_username(username)?;
     let store = BinaryFileProfileStore::new(paths.data_dir);
 
     println!("Loading ONNX models from {}...", paths.models_dir.display());
+    let mut camera = V4lCamera::open(&CameraConfig::default().with_device(paths.device))?;
+    let (w, h) = camera.resolution();
+    println!(
+        "Camera ready: {} ({w}x{h} {})",
+        paths.device.display(),
+        camera.pixel_format()
+    );
+
+    let first_appearance = if opts.glasses {
+        Appearance::WithGlasses
+    } else {
+        Appearance::Standard
+    };
+
+    let entries = capture_appearance(paths, &mut camera, username, first_appearance, opts)?;
+    let mut profile = save_or_merge_appearance(&store, paths.data_dir, username, first_appearance, entries)?;
+
+    // Motorola / Face ID style follow-up: offer to add an alternate glasses appearance right away.
+    if !opts.glasses && !opts.no_prompt && prompt_yes_no("Do you wear glasses? Enroll a 'with glasses' appearance now? [y/N]: ") {
+        println!("Put on your glasses and press Enter when ready...");
+        let mut buf = String::new();
+        let _ = io::stdin().read_line(&mut buf);
+
+        let glasses_entries = capture_appearance(
+            paths,
+            &mut camera,
+            username,
+            Appearance::WithGlasses,
+            opts,
+        )?;
+        profile = save_or_merge_appearance(
+            &store,
+            paths.data_dir,
+            username,
+            Appearance::WithGlasses,
+            glasses_entries,
+        )?;
+    }
+
+    println!(
+        "Profile summary for '{}': {} total embeddings (standard: {}, glasses: {}).",
+        profile.username(),
+        profile.entries().len(),
+        profile.count_for_appearance(Appearance::Standard),
+        profile.count_for_appearance(Appearance::WithGlasses)
+    );
+    Ok(())
+}
+
+fn capture_appearance(
+    paths: &RuntimePaths<'_>,
+    camera: &mut V4lCamera,
+    username: &str,
+    appearance: Appearance,
+    opts: &EnrollOptions,
+) -> Result<Vec<EnrolledEmbedding>, Box<dyn std::error::Error>> {
     let detector = YuNetDetector::from_file(
         paths.models_dir.join("yunet.onnx"),
         YuNetConfig::default(),
     )?;
-    let liveness = if no_passive_liveness {
+    let liveness = if opts.no_passive_liveness {
         None
     } else {
         Some(MiniFasNetEnsemble::from_files(
@@ -67,34 +130,37 @@ pub fn run_enroll(
         MobileFaceNetConfig::default(),
     )?;
 
-    let mut camera = V4lCamera::open(&CameraConfig::default().with_device(paths.device))?;
-    let (w, h) = camera.resolution();
-    println!(
-        "Camera ready: {} ({w}x{h} {})",
-        paths.device.display(),
-        camera.pixel_format()
-    );
-    println!("Starting enrollment for user '{username}':");
+    let label = match appearance {
+        Appearance::Standard => "WITHOUT glasses (standard)",
+        Appearance::WithGlasses => "WITH glasses",
+    };
+    println!("\nStarting enrollment for '{username}' [{label}]:");
     println!("  [1/3] Center your face in front of the camera...");
 
+    let blink = match appearance {
+        Appearance::Standard => BlinkConfig::default(),
+        Appearance::WithGlasses => BlinkConfig::for_glasses(),
+    };
     let config = EnrollmentConfig {
-        require_passive_liveness: !no_passive_liveness,
-        frames_per_pose: frames_per_pose.max(1),
+        require_passive_liveness: !opts.no_passive_liveness,
+        frames_per_pose: opts.frames_per_pose.max(1),
+        appearance,
+        blink,
         ..EnrollmentConfig::default()
     };
     let mut session = EnrollmentSession::new(detector, liveness, landmarks, embedder, config);
 
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(5));
+    let deadline = Instant::now() + Duration::from_secs(opts.timeout_secs.max(5));
     let mut framing_announced = false;
     let mut active_pose: Option<PoseTarget> = None;
 
     loop {
         if Instant::now() > deadline {
             println!();
-            return Err(format!("Enrollment timed out after {timeout_secs}s").into());
+            return Err(format!("Enrollment timed out after {}s", opts.timeout_secs).into());
         }
 
-        match session.process_next_frame(&mut camera)? {
+        match session.process_next_frame(camera)? {
             EnrollmentStep::LowLight { luminance } => {
                 print_status(&format!(
                     "Low light (Y={luminance:.1} < 40) — improve lighting"
@@ -194,26 +260,46 @@ pub fn run_enroll(
             }
             EnrollmentStep::Completed { entries } => {
                 clear_status_line();
-                let count = entries.len();
-                let profile = UserProfile::new(username, entries)?;
-                let saved_path = match store.save(&profile) {
-                    Ok(path) => path,
-                    Err(err) => {
-                        return Err(format!(
-                            "{err}\nHint: run with `sudo` for {} or pass `--data-dir ./local_users` for local testing.",
-                            paths.data_dir.display()
-                        )
-                        .into());
-                    }
-                };
                 println!(
-                    "Enrollment complete! Saved {count} L2-normalized embeddings to {} (mode 0600).",
-                    saved_path.display()
+                    "  [DONE] Captured {} embeddings for '{appearance}'.",
+                    entries.len()
                 );
-                return Ok(());
+                return Ok(entries);
             }
         }
     }
+}
+
+fn save_or_merge_appearance(
+    store: &BinaryFileProfileStore,
+    data_dir: &Path,
+    username: &str,
+    appearance: Appearance,
+    entries: Vec<EnrolledEmbedding>,
+) -> Result<UserProfile, Box<dyn std::error::Error>> {
+    let mut profile = match store.load(username) {
+        Ok(existing) => existing,
+        Err(_) => UserProfile::new(username, entries.clone())?,
+    };
+    profile.upsert_appearance(appearance, entries)?;
+
+    let saved_path = match store.save(&profile) {
+        Ok(path) => path,
+        Err(err) => {
+            return Err(format!(
+                "{err}\nHint: run with `sudo` for {} or pass `--data-dir ./local_users` for local testing.",
+                data_dir.display()
+            )
+            .into());
+        }
+    };
+    println!(
+        "Saved '{}' ({} embeddings total) to {} (mode 0600).",
+        appearance,
+        profile.entries().len(),
+        saved_path.display()
+    );
+    Ok(profile)
 }
 
 pub fn run_verify(
@@ -237,9 +323,15 @@ pub fn run_verify(
     )?;
 
     let mut camera = V4lCamera::open(&CameraConfig::default().with_device(paths.device))?;
+    let blink_cfg = if profile.has_glasses() {
+        BlinkConfig::for_glasses()
+    } else {
+        BlinkConfig::default()
+    };
     let cfg = AuthPipelineConfig {
         match_threshold: threshold,
         liveness_policy: policy,
+        blink: blink_cfg,
         ..AuthPipelineConfig::default()
     };
 
@@ -247,8 +339,9 @@ pub fn run_verify(
     let deadline = start + Duration::from_millis(timeout_ms.max(500));
 
     println!(
-        "Verifying user '{username}' ({} enrolled vectors, policy={policy:?}, timeout={timeout_ms}ms)...",
-        enrolled.len()
+        "Verifying user '{username}' (standard: {}, glasses: {}, policy={policy:?}, timeout={timeout_ms}ms)...",
+        profile.count_for_appearance(Appearance::Standard),
+        profile.count_for_appearance(Appearance::WithGlasses),
     );
 
     if policy == LivenessPolicy::Passive {
@@ -362,11 +455,12 @@ pub fn run_list(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         match store.load(&username) {
             Ok(profile) => {
                 println!(
-                    "  - {:<20} {:>2} embeddings (v{}, created_unix={})",
+                    "  - {:<20} {:>2} embeddings (standard: {}, glasses: {}, v{})",
                     profile.username(),
                     profile.entries().len(),
+                    profile.count_for_appearance(Appearance::Standard),
+                    profile.count_for_appearance(Appearance::WithGlasses),
                     profile.version(),
-                    profile.created_unix_secs()
                 );
             }
             Err(err) => {
@@ -377,11 +471,45 @@ pub fn run_list(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-pub fn run_remove(data_dir: &Path, username: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_remove(
+    data_dir: &Path,
+    username: &str,
+    glasses_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let store = BinaryFileProfileStore::new(data_dir);
-    store.delete(username)?;
-    println!("Removed face profile for '{username}'.");
+    if !glasses_only {
+        store.delete(username)?;
+        println!("Removed face profile for '{username}'.");
+        return Ok(());
+    }
+
+    let mut profile = store.load(username)?;
+    if !profile.has_glasses() {
+        println!("User '{username}' does not have a 'with glasses' appearance enrolled.");
+        return Ok(());
+    }
+
+    if profile.remove_appearance(Appearance::WithGlasses) {
+        store.save(&profile)?;
+        println!(
+            "Removed 'with glasses' appearance for '{username}' ({} standard embeddings kept).",
+            profile.entries().len()
+        );
+    } else {
+        store.delete(username)?;
+        println!("Removed 'with glasses' appearance (no remaining embeddings; profile deleted).");
+    }
     Ok(())
+}
+
+fn prompt_yes_no(prompt: &str) -> bool {
+    print!("{prompt}");
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 fn print_status(msg: &str) {
