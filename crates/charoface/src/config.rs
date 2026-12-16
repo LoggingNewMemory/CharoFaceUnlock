@@ -72,7 +72,7 @@ pub struct DaemonCli {
     #[arg(long, default_value_t = 0.90)]
     pub liveness_threshold: f32,
 
-    /// Consecutive passing frames required before unlocking (~90 ms at 30 fps, default: 3).
+    /// Passing frames required inside the 5-frame sliding window before unlocking (default: 3).
     #[arg(long, default_value_t = 3)]
     pub consensus_frames: usize,
 

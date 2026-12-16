@@ -23,10 +23,12 @@ use faceunlock_core::{
 };
 use faceunlock_vision::{
     CameraConfig, ConsensusStatus, ConsensusTracker, EyeBlinkConfig, EyeBlinkVerifier,
-    EyeStateClassifier, EyeStateConfig, FaceDetector, FaceEmbedder, FrameSource, InferenceConfig,
+    EyeStateClassifier, EyeStateConfig, FaceDetector, FaceEmbedder, FrameSource,
+    HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, InferenceConfig,
     LivenessDetector, LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig,
-    MobileFaceNetEmbedder, MrlEyeStateClassifier, NonRigidParallaxChecker, ParallaxConfig,
-    ParallaxVerdict, V4lCamera, VisionError, YuNetConfig, YuNetDetector,
+    MobileFaceNetEmbedder, MrlEyeStateClassifier, NonRigidParallaxChecker,
+    PASSIVE_EYES_OPEN_THRESHOLD, ParallaxConfig, ParallaxVerdict, V4lCamera, VisionError,
+    YuNetConfig, YuNetDetector, effective_match_threshold,
 };
 use tracing::{debug, info, warn};
 
@@ -277,6 +279,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             }
 
             // Stage 1: Optional passive anti-spoofing first (MiniFASNet >= 0.90).
+            let mut passive_score = None;
             if matches!(
                 active_policy,
                 LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
@@ -294,7 +297,9 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                         consensus.reset();
                         continue;
                     }
-                    Ok(_) => {}
+                    Ok(score) => {
+                        passive_score = Some(score);
+                    }
                     Err(err) => {
                         return IpcResponse::AuthFailed {
                             reason: AuthFailureReason::InternalError(err.to_string()),
@@ -313,12 +318,8 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 }
             };
 
-            // Stage 2: Optional glare-resistant batched MRL eye-state blink verification.
-            if matches!(
-                active_policy,
-                LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
-            ) && let Some(ref mut eye_clf) = models.eye_state
-            {
+            // Stage 2: Eye-state evaluation — passive awake check (>= 0.45) vs full blink (<= 0.25).
+            if let Some(ref mut eye_clf) = models.eye_state {
                 let probs = match eye_clf.classify_aligned(&aligned) {
                     Ok(p) => p,
                     Err(err) => {
@@ -327,21 +328,38 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                         };
                     }
                 };
-                let obs = blink.update(probs, detection.landmarks.nose, Instant::now());
-                debug!(
-                    user = username,
-                    p_open_l = obs.prob_open_left,
-                    p_open_r = obs.prob_open_right,
-                    state = ?obs.state,
-                    "Eye-state blink update"
-                );
-                if !obs.state.is_verified() {
-                    consensus.reset();
+
+                if matches!(
+                    active_policy,
+                    LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
+                ) {
+                    let obs = blink.update(probs, detection.landmarks.nose, Instant::now());
+                    debug!(
+                        user = username,
+                        p_open_l = obs.prob_open_left,
+                        p_open_r = obs.prob_open_right,
+                        state = ?obs.state,
+                        "Eye-state blink update"
+                    );
+                    if !obs.state.is_verified() {
+                        consensus.record_miss();
+                        continue;
+                    }
+                } else if !probs.is_passively_open(PASSIVE_EYES_OPEN_THRESHOLD) {
+                    // Passive mode: allow looking down at the monitor (>= 0.45) while
+                    // skipping eyes-shut frames (< 0.45) without wiping the 3-of-5 window.
+                    debug!(
+                        user = username,
+                        p_open_l = probs.left(),
+                        p_open_r = probs.right(),
+                        "Passive mode skipped eyes-closed frame"
+                    );
+                    consensus.record_miss();
                     continue;
                 }
             }
 
-            // Stage 3: MobileFaceNet identity comparison on aligned 112x112 + 3-frame consensus.
+            // Stage 3: MobileFaceNet identity comparison on aligned 112x112 + 3-of-5 sliding window.
             let live_emb = match models.embedder.extract(&aligned) {
                 Ok(e) => e,
                 Err(err) => {
@@ -351,52 +369,66 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 }
             };
 
+            let active_threshold = effective_match_threshold(
+                self.config.match_threshold,
+                HIGH_LIVENESS_COMPENSATION_THRESHOLD,
+                HIGH_LIVENESS_MATCH_THRESHOLD,
+                passive_score,
+                parallax_verdict,
+            );
+
             match live_emb.best_match_score(&enrolled) {
-                Ok(Some(sim)) if sim >= self.config.match_threshold => {
-                    match consensus.record_pass(sim) {
-                        ConsensusStatus::Confirmed {
-                            frames,
-                            best_similarity,
-                            ..
-                        } if parallax_verdict.is_live() => {
-                            let elapsed_ms = started.elapsed().as_millis() as u64;
-                            info!(
-                                user = username,
-                                policy = ?active_policy,
-                                similarity = best_similarity,
-                                consensus_frames = frames,
-                                elapsed_ms,
-                                "Face authentication succeeded"
-                            );
-                            return IpcResponse::AuthSuccess {
-                                username: username.to_owned(),
-                                similarity: best_similarity,
-                                elapsed_ms,
-                            };
-                        }
-                        ConsensusStatus::Confirmed { frames, .. } => {
-                            debug!(
-                                user = username,
-                                consensus_frames = frames,
-                                parallax = ?parallax_verdict,
-                                "Consensus reached; waiting for 4-frame non-rigid parallax window"
-                            );
-                        }
-                        ConsensusStatus::Pending {
-                            streak, required, ..
-                        } => {
-                            debug!(
-                                user = username,
-                                streak, required, sim, "Building consecutive multi-frame consensus"
-                            );
-                        }
+                Ok(Some(sim)) if sim >= active_threshold => match consensus.record_pass(sim) {
+                    ConsensusStatus::Confirmed {
+                        frames,
+                        best_similarity,
+                        ..
+                    } if parallax_verdict.is_live() => {
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        info!(
+                            user = username,
+                            policy = ?active_policy,
+                            similarity = best_similarity,
+                            threshold = active_threshold,
+                            consensus_frames = frames,
+                            elapsed_ms,
+                            "Face authentication succeeded"
+                        );
+                        return IpcResponse::AuthSuccess {
+                            username: username.to_owned(),
+                            similarity: best_similarity,
+                            elapsed_ms,
+                        };
                     }
-                }
+                    ConsensusStatus::Confirmed { frames, .. } => {
+                        debug!(
+                            user = username,
+                            consensus_frames = frames,
+                            parallax = ?parallax_verdict,
+                            "Consensus reached; waiting for 4-frame non-rigid parallax window"
+                        );
+                    }
+                    ConsensusStatus::Pending {
+                        streak, required, ..
+                    } => {
+                        debug!(
+                            user = username,
+                            streak,
+                            required,
+                            sim,
+                            threshold = active_threshold,
+                            "Building sliding-window consensus"
+                        );
+                    }
+                },
                 Ok(best) => {
-                    debug!(user = username, best_sim = ?best, "Face did not match enrolled profile");
-                    // Reset consensus and blink if face didn't match so another person must verify fresh.
-                    consensus.reset();
-                    blink.reset();
+                    debug!(
+                        user = username,
+                        best_sim = ?best,
+                        threshold = active_threshold,
+                        "Frame below similarity threshold; recording sliding-window miss"
+                    );
+                    consensus.record_miss();
                 }
                 Err(err) => {
                     return IpcResponse::AuthFailed {

@@ -193,6 +193,13 @@ impl EyeOpenProbabilities {
     pub fn average(&self) -> f32 {
         0.5 * (self.left + self.right)
     }
+
+    /// Returns `true` when eyes appear awake / looking at the monitor in passive mode
+    /// (average `P(open) >= threshold` and neither eye is fully shut below `0.25`).
+    #[inline]
+    pub fn is_passively_open(&self, threshold: f32) -> bool {
+        self.average() >= threshold && self.left >= 0.25 && self.right >= 0.25
+    }
 }
 
 /// Abstraction over a batched open/closed eye-state classifier operating directly

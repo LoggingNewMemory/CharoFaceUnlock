@@ -14,19 +14,57 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Temporal anti-spoofing and multi-frame consensus verifiers:
+//! Temporal anti-spoofing, sliding-window consensus, and adaptive similarity helpers:
 //!
 //! 1. [`NonRigidParallaxChecker`]: tracks YuNet's 5 facial landmarks over 4 consecutive
 //!    frames (~120 ms) to verify organic non-rigid 3D geometry variation (nose-to-eyes
 //!    horizontal ratio `d_L / d_R` and nose-to-eye-line vs nose-to-mouth vertical ratio)
 //!    and reject completely static tripod photos or flat 2D photos translating rigidly.
-//! 2. [`ConsensusTracker`]: requires `N` consecutive frames (default `3`, ~90 ms) to pass
-//!    both anti-spoofing and identity cosine similarity before unlocking, eliminating
-//!    single-frame false positives caused by momentary glare or lighting shifts.
+//! 2. [`ConsensusTracker`]: `VecDeque` sliding window (default `3 of 5` frames) so a single
+//!    missed frame from a blink or glancing across the screen does not wipe progress to zero.
+//! 3. [`effective_match_threshold`]: relaxes cosine similarity from the base threshold (e.g.
+//!    `0.72`) down to `0.68` when MiniFASNet (`>= 0.93`) + 3D parallax strongly confirm a live
+//!    3D human, tolerating natural off-axis monitor viewing.
 
 use std::collections::VecDeque;
 
 use faceunlock_core::{FaceDetection, Point2D};
+
+use crate::traits::LivenessScore;
+
+/// Default sliding window size for [`ConsensusTracker`] (`3 of 5` frames).
+pub const DEFAULT_CONSENSUS_WINDOW: usize = 5;
+
+/// Default MiniFASNet real-probability bar above which (combined with confirmed 3D parallax)
+/// mild off-axis head pose similarity compensation activates (`0.93`).
+pub const HIGH_LIVENESS_COMPENSATION_THRESHOLD: f32 = 0.93;
+
+/// Compensated cosine similarity threshold used when MiniFASNet `>= 0.93` AND 3D parallax
+/// both confirm a live human (`0.68`).
+pub const HIGH_LIVENESS_MATCH_THRESHOLD: f32 = 0.68;
+
+/// Computes the active cosine similarity threshold for a frame.
+///
+/// When both passive MiniFASNet (`real >= high_liveness_threshold`) and 4-frame non-rigid 3D
+/// parallax (`parallax.is_live()`) confirm a live 3D human with high confidence, relaxes the
+/// similarity requirement to `min(base_threshold, relaxed_threshold)` so natural screen-looking
+/// head angles are accepted without requiring direct eye contact with the webcam lens.
+#[inline]
+pub fn effective_match_threshold(
+    base_threshold: f32,
+    high_liveness_threshold: f32,
+    relaxed_threshold: f32,
+    liveness: Option<LivenessScore>,
+    parallax: ParallaxVerdict,
+) -> f32 {
+    if parallax.is_live()
+        && let Some(score) = liveness
+        && score.is_live(high_liveness_threshold)
+    {
+        return base_threshold.min(relaxed_threshold);
+    }
+    base_threshold
+}
 
 /// Configuration for the 4-frame non-rigid / 3D parallax check.
 #[derive(Debug, Clone, Copy)]
@@ -228,16 +266,16 @@ fn midpoint(a: Point2D, b: Point2D) -> Point2D {
     Point2D::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
 }
 
-/// Multi-frame consecutive consensus state returned by [`ConsensusTracker`].
+/// Sliding-window multi-frame consensus state returned by [`ConsensusTracker`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ConsensusStatus {
-    /// Frame passed, still building consecutive consensus (`streak < required`).
+    /// Still accumulating passing frames inside the sliding window (`streak < required`).
     Pending {
         streak: usize,
         required: usize,
         similarity: f32,
     },
-    /// Required consecutive frames all passed; authentication confirmed.
+    /// At least `required` frames within the sliding window passed; authentication confirmed.
     Confirmed {
         frames: usize,
         best_similarity: f32,
@@ -245,31 +283,46 @@ pub enum ConsensusStatus {
     },
 }
 
-/// Enforces `N` consecutive passing frames (default `3`, ~90 ms) before confirming authentication,
-/// eliminating single-frame false positives from momentary glare or lighting artifacts.
+/// Sliding-window consensus tracker (`M` passes out of the last `W` frames, default `3 of 5`).
+///
+/// Uses a bounded `VecDeque<Option<f32>>` so an occasional missed frame (e.g. mid-blink or
+/// glancing across the screen) degrades smoothly instead of resetting progress to zero, while
+/// hard security failures (`NoFace`, `SpoofRejected`, `RigidStaticRejected`) still clear the
+/// window via [`ConsensusTracker::reset`].
 #[derive(Debug, Clone)]
 pub struct ConsensusTracker {
     required_frames: usize,
-    streak: usize,
-    sim_sum: f32,
-    best_sim: f32,
+    window_size: usize,
+    history: VecDeque<Option<f32>>,
 }
 
 impl ConsensusTracker {
+    /// Creates a sliding-window tracker requiring `required_frames` passes within a window of
+    /// `max(required_frames, 5)` frames (default `3 of 5`).
     pub fn new(required_frames: usize) -> Self {
+        let req = required_frames.max(1);
+        let window = if req == 1 {
+            1
+        } else {
+            req.max(DEFAULT_CONSENSUS_WINDOW)
+        };
+        Self::with_window(req, window)
+    }
+
+    /// Creates a sliding-window tracker with explicit `required_frames` out of `window_size`.
+    pub fn with_window(required_frames: usize, window_size: usize) -> Self {
+        let req = required_frames.max(1);
+        let win = window_size.max(req);
         Self {
-            required_frames: required_frames.max(1),
-            streak: 0,
-            sim_sum: 0.0,
-            best_sim: 0.0,
+            required_frames: req,
+            window_size: win,
+            history: VecDeque::with_capacity(win),
         }
     }
 
-    /// Resets the consecutive streak on any failed frame, lost face, spoof, or identity mismatch.
+    /// Hard-resets the entire sliding window (used on lost face, spoof, or static photo).
     pub fn reset(&mut self) {
-        self.streak = 0;
-        self.sim_sum = 0.0;
-        self.best_sim = 0.0;
+        self.history.clear();
     }
 
     #[inline]
@@ -277,25 +330,50 @@ impl ConsensusTracker {
         self.required_frames
     }
 
-    /// Records a frame that passed both liveness and identity match with `similarity`.
-    pub fn record_pass(&mut self, similarity: f32) -> ConsensusStatus {
-        self.streak += 1;
-        self.sim_sum += similarity;
-        self.best_sim = self.best_sim.max(similarity);
+    #[inline]
+    pub fn window_size(&self) -> usize {
+        self.window_size
+    }
 
-        if self.streak >= self.required_frames {
+    /// Pushes a missed frame (`None`) into the sliding window without wiping prior passing frames.
+    pub fn record_miss(&mut self) {
+        self.push_entry(None);
+    }
+
+    /// Records a frame that passed liveness and identity match with `similarity`.
+    pub fn record_pass(&mut self, similarity: f32) -> ConsensusStatus {
+        self.push_entry(Some(similarity));
+
+        let mut passes = 0usize;
+        let mut sim_sum = 0.0_f32;
+        let mut best_sim = 0.0_f32;
+        for sim in self.history.iter().flatten() {
+            passes += 1;
+            sim_sum += *sim;
+            best_sim = best_sim.max(*sim);
+        }
+
+        if passes >= self.required_frames {
             ConsensusStatus::Confirmed {
-                frames: self.streak,
-                best_similarity: self.best_sim,
-                mean_similarity: self.sim_sum / self.streak as f32,
+                frames: passes,
+                best_similarity: best_sim,
+                mean_similarity: sim_sum / passes as f32,
             }
         } else {
             ConsensusStatus::Pending {
-                streak: self.streak,
+                streak: passes,
                 required: self.required_frames,
                 similarity,
             }
         }
+    }
+
+    #[inline]
+    fn push_entry(&mut self, entry: Option<f32>) {
+        if self.history.len() >= self.window_size {
+            self.history.pop_front();
+        }
+        self.history.push_back(entry);
     }
 }
 
@@ -371,8 +449,10 @@ mod tests {
     }
 
     #[test]
-    fn consensus_requires_three_consecutive_frames_and_resets_on_failure() {
+    fn sliding_window_consensus_allows_single_missed_frame_in_three_of_five() {
         let mut tracker = ConsensusTracker::new(3);
+        assert_eq!(tracker.window_size(), 5);
+
         assert!(matches!(
             tracker.record_pass(0.80),
             ConsensusStatus::Pending {
@@ -389,7 +469,22 @@ mod tests {
                 ..
             }
         ));
-        // A single failed frame resets the streak completely.
+        // A single momentary miss (e.g. glance or blink) does NOT wipe the 2 passes.
+        tracker.record_miss();
+        match tracker.record_pass(0.86) {
+            ConsensusStatus::Confirmed {
+                frames,
+                best_similarity,
+                mean_similarity,
+            } => {
+                assert_eq!(frames, 3);
+                assert!((best_similarity - 0.86).abs() < 1e-6);
+                assert!((mean_similarity - (0.80 + 0.82 + 0.86) / 3.0).abs() < 1e-5);
+            }
+            other => panic!("expected Confirmed on 3-of-5 window, got {other:?}"),
+        }
+
+        // Hard reset (e.g. spoof or lost face) clears the entire window.
         tracker.reset();
         assert!(matches!(
             tracker.record_pass(0.85),
@@ -399,25 +494,53 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(
-            tracker.record_pass(0.88),
-            ConsensusStatus::Pending {
-                streak: 2,
-                required: 3,
-                ..
-            }
-        ));
-        match tracker.record_pass(0.87) {
-            ConsensusStatus::Confirmed {
-                frames,
-                best_similarity,
-                mean_similarity,
-            } => {
-                assert_eq!(frames, 3);
-                assert!((best_similarity - 0.88).abs() < 1e-6);
-                assert!((mean_similarity - (0.85 + 0.88 + 0.87) / 3.0).abs() < 1e-5);
-            }
-            other => panic!("expected Confirmed on 3rd consecutive frame, got {other:?}"),
-        }
+    }
+
+    #[test]
+    fn high_liveness_and_3d_parallax_compensates_similarity_threshold() {
+        let live_parallax = ParallaxVerdict::NonRigidLive {
+            internal_span: 0.02,
+            global_shift: 0.01,
+        };
+        let buffering = ParallaxVerdict::Buffering {
+            collected: 2,
+            required: 4,
+        };
+        let high_live = LivenessScore::from_probabilities(0.02, 0.95, 0.03).unwrap();
+        let border_live = LivenessScore::from_probabilities(0.05, 0.91, 0.04).unwrap();
+
+        // High MiniFASNet (>= 0.93) + live 3D parallax -> relaxes 0.72 down to 0.68.
+        let relaxed = effective_match_threshold(
+            0.72,
+            HIGH_LIVENESS_COMPENSATION_THRESHOLD,
+            HIGH_LIVENESS_MATCH_THRESHOLD,
+            Some(high_live),
+            live_parallax,
+        );
+        assert!((relaxed - 0.68).abs() < 1e-6);
+
+        // Below 0.93 or parallax still buffering -> stays strictly at base threshold 0.72.
+        assert!(
+            (effective_match_threshold(
+                0.72,
+                HIGH_LIVENESS_COMPENSATION_THRESHOLD,
+                HIGH_LIVENESS_MATCH_THRESHOLD,
+                Some(border_live),
+                live_parallax,
+            ) - 0.72)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (effective_match_threshold(
+                0.72,
+                HIGH_LIVENESS_COMPENSATION_THRESHOLD,
+                HIGH_LIVENESS_MATCH_THRESHOLD,
+                Some(high_live),
+                buffering,
+            ) - 0.72)
+                .abs()
+                < 1e-6
+        );
     }
 }

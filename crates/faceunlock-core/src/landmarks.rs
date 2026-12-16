@@ -63,22 +63,24 @@ impl PoseTarget {
     /// Human-readable instruction prompt for CLI/UI display.
     pub const fn prompt(self) -> &'static str {
         match self {
-            Self::Center => "Look straight ahead (Center)",
-            Self::Up => "Tilt your head slightly UP",
-            Self::Down => "Tilt your head slightly DOWN",
-            Self::Left => "Turn your head slightly LEFT",
-            Self::Right => "Turn your head slightly RIGHT",
+            Self::Center => "Look naturally at the middle of your screen",
+            Self::Up => "Look slightly UP toward the webcam",
+            Self::Down => "Look slightly DOWN as when typing",
+            Self::Left => "Glance slightly LEFT across the screen",
+            Self::Right => "Glance slightly RIGHT across the screen",
         }
     }
 
-    /// Returns `true` if `pose` satisfies the angular criteria for this orientation.
+    /// Returns `true` if `pose` satisfies the natural screen-looking angular criteria.
     pub fn matches(self, pose: HeadPose) -> bool {
         match self {
-            Self::Center => pose.yaw_deg.abs() < 8.0 && pose.pitch_deg.abs() < 8.0,
-            Self::Up => pose.pitch_deg > 15.0,
-            Self::Down => pose.pitch_deg < -15.0,
-            Self::Left => pose.yaw_deg < -18.0,
-            Self::Right => pose.yaw_deg > 18.0,
+            Self::Center => {
+                pose.yaw_deg.abs() < 10.0 && pose.pitch_deg >= -12.0 && pose.pitch_deg <= 10.0
+            }
+            Self::Up => pose.pitch_deg > 8.0,
+            Self::Down => pose.pitch_deg < -8.0,
+            Self::Left => pose.yaw_deg < -10.0,
+            Self::Right => pose.yaw_deg > 10.0,
         }
     }
 }

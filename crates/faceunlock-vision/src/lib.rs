@@ -33,7 +33,7 @@ pub mod yunet;
 pub use align::{ARCFACE_IMAGE_SIZE, align_face_112, warp_affine_bilinear};
 pub use blink::{
     BlinkConfig, BlinkObservation, BlinkState, BlinkVerifier, EyeBlinkConfig, EyeBlinkObservation,
-    EyeBlinkState, EyeBlinkVerifier,
+    EyeBlinkState, EyeBlinkVerifier, PASSIVE_EYES_OPEN_THRESHOLD,
 };
 pub use camera::{CameraConfig, V4lCamera};
 pub use enrollment::{EnrollmentConfig, EnrollmentSession, EnrollmentStage, EnrollmentStep};
@@ -55,7 +55,9 @@ pub use pipeline::{
 pub use recognition::{MobileFaceNetConfig, MobileFaceNetEmbedder};
 pub use runtime::{InferenceConfig, OptimizationLevel};
 pub use temporal::{
-    ConsensusStatus, ConsensusTracker, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict,
+    ConsensusStatus, ConsensusTracker, DEFAULT_CONSENSUS_WINDOW,
+    HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, NonRigidParallaxChecker,
+    ParallaxConfig, ParallaxVerdict, effective_match_threshold,
 };
 pub use traits::{
     EyeOpenProbabilities, EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource,

@@ -389,18 +389,26 @@ impl BlinkVerifier {
     }
 }
 
+/// Default passive-mode awake/open eye threshold (`0.45`).
+///
+/// Top-mounted laptop webcams view eyelids from above when looking down at the monitor,
+/// making naturally open eyes score ~0.50-0.70 rather than 0.90+. Using `0.45` keeps
+/// screen-looking users recognized while still blocking closed/sleeping eyes (`< 0.25`).
+pub const PASSIVE_EYES_OPEN_THRESHOLD: f32 = 0.45;
+
 /// Thresholds and hysteresis parameters for probability-based eye-state blink verification
 /// backed by [`crate::EyeStateClassifier`] (`eye_state.onnx`).
 #[derive(Debug, Clone, Copy)]
 pub struct EyeBlinkConfig {
-    /// Average `P(open)` at or above which eyes count as open (default `0.75`).
+    /// Average `P(open)` at or above which eyes count as open (default `0.45`, allowing
+    /// natural downward gaze toward the monitor without staring up into the webcam).
     pub open_threshold: f32,
-    /// Minimum per-eye `P(open)` required for the open state so a wink does not arm (default `0.55`).
+    /// Minimum per-eye `P(open)` required for the open state so a wink does not arm (default `0.35`).
     pub min_eye_open: f32,
-    /// Average `P(open)` at or below which eyes count as closed (default `0.30`).
+    /// Average `P(open)` at or below which eyes count as fully closed for a blink (default `0.25`).
     pub close_threshold: f32,
     /// Maximum per-eye `P(open)` allowed during closure so **both** eyes close synchronously
-    /// (default `0.45`, rejecting single-lens monitor glare or one-eye winks).
+    /// (default `0.35`, rejecting single-lens monitor glare or one-eye winks).
     pub max_eye_closed: f32,
     /// Consecutive open frames required before arming for a blink (default `2`, ~66 ms).
     pub min_open_frames: u8,
@@ -419,10 +427,10 @@ pub struct EyeBlinkConfig {
 impl Default for EyeBlinkConfig {
     fn default() -> Self {
         Self {
-            open_threshold: 0.75,
-            min_eye_open: 0.55,
-            close_threshold: 0.30,
-            max_eye_closed: 0.45,
+            open_threshold: PASSIVE_EYES_OPEN_THRESHOLD,
+            min_eye_open: 0.35,
+            close_threshold: 0.25,
+            max_eye_closed: 0.35,
             min_open_frames: 2,
             min_closed_frames: 1,
             max_closed_frames: 10,
@@ -770,24 +778,24 @@ mod tests {
     }
 
     #[test]
-    fn eye_blink_hysteresis_verifies_natural_fast_blink_with_glasses_asymmetry() {
+    fn eye_blink_hysteresis_verifies_natural_fast_blink_while_looking_at_monitor() {
         let t0 = Instant::now();
         let nose = Point2D::new(320.0, 240.0);
         let mut verifier = EyeBlinkVerifier::new(EyeBlinkConfig::default());
 
-        // 2 open frames arm the detector
+        // Looking naturally down at the screen (P(open) ~0.55, below 0.75 but >= 0.45) still arms!
         assert_eq!(
-            verifier.update(p(0.95, 0.91), nose, t0).state,
+            verifier.update(p(0.56, 0.52), nose, t0).state,
             EyeBlinkState::WaitingOpen { open_frames: 1 }
         );
         assert_eq!(
             verifier
-                .update(p(0.94, 0.90), nose, t0 + Duration::from_millis(33))
+                .update(p(0.58, 0.50), nose, t0 + Duration::from_millis(33))
                 .state,
             EyeBlinkState::Armed
         );
 
-        // 1 closed frame with mild glare on right lens (0.06 & 0.24 -> avg 0.15 <= 0.30, both <= 0.45)
+        // 1 full closed frame with mild glare on right lens (0.06 & 0.24 -> avg 0.15 <= 0.25, both <= 0.35)
         assert_eq!(
             verifier
                 .update(p(0.06, 0.24), nose, t0 + Duration::from_millis(66))
@@ -795,10 +803,10 @@ mod tests {
             EyeBlinkState::Closed { closed_frames: 1 }
         );
 
-        // 1 reopening frame in deadband (0.55)
+        // 1 reopening frame in deadband (0.35)
         assert_eq!(
             verifier
-                .update(p(0.58, 0.52), nose, t0 + Duration::from_millis(99))
+                .update(p(0.36, 0.34), nose, t0 + Duration::from_millis(99))
                 .state,
             EyeBlinkState::Reopening {
                 closed_frames: 1,
@@ -806,8 +814,8 @@ mod tests {
             }
         );
 
-        // Reopened clearly -> Verified!
-        let final_obs = verifier.update(p(0.92, 0.88), nose, t0 + Duration::from_millis(132));
+        // Reopened back to natural monitor gaze (0.55) -> Verified!
+        let final_obs = verifier.update(p(0.57, 0.53), nose, t0 + Duration::from_millis(132));
         assert_eq!(final_obs.state, EyeBlinkState::Verified);
         assert!(verifier.is_verified());
     }
@@ -818,23 +826,23 @@ mod tests {
         let nose = Point2D::new(320.0, 240.0);
         let mut verifier = EyeBlinkVerifier::new(EyeBlinkConfig::default());
 
-        verifier.update(p(0.95, 0.95), nose, t0);
-        verifier.update(p(0.95, 0.95), nose, t0 + Duration::from_millis(33));
+        verifier.update(p(0.85, 0.85), nose, t0);
+        verifier.update(p(0.85, 0.85), nose, t0 + Duration::from_millis(33));
         assert_eq!(verifier.state(), EyeBlinkState::Armed);
 
         // Glare hits only left lens (0.05) while right stays open (0.88) -> must NOT close
         let o1 = verifier.update(p(0.05, 0.88), nose, t0 + Duration::from_millis(66));
         assert_eq!(o1.state, EyeBlinkState::Armed);
 
-        // Even if avg <= 0.30 (0.04 & 0.52 -> avg 0.28), right > max_eye_closed (0.45) -> rejected
-        let o2 = verifier.update(p(0.04, 0.52), nose, t0 + Duration::from_millis(99));
+        // Even if avg <= 0.25 (0.04 & 0.42 -> avg 0.23), right > max_eye_closed (0.35) -> rejected
+        let o2 = verifier.update(p(0.04, 0.42), nose, t0 + Duration::from_millis(99));
         assert_eq!(o2.state, EyeBlinkState::Armed);
 
-        // Mid-zone jitter (0.50, 0.50) never crosses close_threshold (0.30)
-        let o3 = verifier.update(p(0.50, 0.50), nose, t0 + Duration::from_millis(132));
+        // Mid-zone jitter / looking slightly lower (0.34, 0.34) never crosses close_threshold (0.25)
+        let o3 = verifier.update(p(0.34, 0.34), nose, t0 + Duration::from_millis(132));
         assert_eq!(o3.state, EyeBlinkState::Armed);
 
-        verifier.update(p(0.95, 0.95), nose, t0 + Duration::from_millis(165));
+        verifier.update(p(0.85, 0.85), nose, t0 + Duration::from_millis(165));
         assert!(!verifier.is_verified());
     }
 

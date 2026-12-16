@@ -18,11 +18,15 @@ use std::time::Instant;
 
 use faceunlock_core::{Embedding, FaceDetection};
 
-use crate::blink::{EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier};
+use crate::blink::{
+    EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier, PASSIVE_EYES_OPEN_THRESHOLD,
+};
 use crate::error::VisionError;
 use crate::frame::Frame;
 use crate::temporal::{
-    ConsensusStatus, ConsensusTracker, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict,
+    ConsensusStatus, ConsensusTracker, DEFAULT_CONSENSUS_WINDOW,
+    HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, NonRigidParallaxChecker,
+    ParallaxConfig, ParallaxVerdict, effective_match_threshold,
 };
 use crate::traits::{
     EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource, LivenessDetector, LivenessScore,
@@ -49,8 +53,18 @@ pub struct AuthPipelineConfig {
     pub liveness_threshold: f32,
     /// Minimum cosine similarity against enrolled embeddings required for match (default `0.72`).
     pub match_threshold: f32,
-    /// Consecutive passing frames required before unlocking (default `3`, ~90 ms).
+    /// MiniFASNet `Real` probability above which (together with live 3D parallax) mild off-axis
+    /// similarity compensation activates (default `0.93`).
+    pub high_liveness_threshold: f32,
+    /// Compensated cosine similarity threshold when MiniFASNet `>= high_liveness_threshold` and
+    /// 4-frame 3D parallax both confirm a live human (default `0.68`).
+    pub high_liveness_match_threshold: f32,
+    /// Minimum passing frames required within `consensus_window` before unlocking (default `3`).
     pub consensus_frames: usize,
+    /// Sliding window size for multi-frame consensus (default `5`, i.e. `3 of 5` frames).
+    pub consensus_window: usize,
+    /// Passive-mode awake/open eye threshold (`P(open) >= 0.45`, allowing natural monitor gaze).
+    pub passive_eyes_open_threshold: f32,
     /// Enable the 4-frame YuNet 5-landmark non-rigid / 3D parallax check (~120 ms, default `true`).
     pub enable_parallax_check: bool,
     /// Configuration for the 4-frame non-rigid / 3D parallax verifier.
@@ -67,7 +81,11 @@ impl Default for AuthPipelineConfig {
             min_luminance: 40.0,
             liveness_threshold: 0.90,
             match_threshold: 0.72,
+            high_liveness_threshold: HIGH_LIVENESS_COMPENSATION_THRESHOLD,
+            high_liveness_match_threshold: HIGH_LIVENESS_MATCH_THRESHOLD,
             consensus_frames: 3,
+            consensus_window: DEFAULT_CONSENSUS_WINDOW,
+            passive_eyes_open_threshold: PASSIVE_EYES_OPEN_THRESHOLD,
             enable_parallax_check: true,
             parallax: ParallaxConfig::default(),
             liveness_policy: LivenessPolicy::Passive,
@@ -154,7 +172,10 @@ where
             liveness,
             embedder,
             parallax: NonRigidParallaxChecker::new(config.parallax),
-            consensus: ConsensusTracker::new(config.consensus_frames),
+            consensus: ConsensusTracker::with_window(
+                config.consensus_frames,
+                config.consensus_window,
+            ),
             config,
         }
     }
@@ -224,7 +245,7 @@ where
             Some(liveness),
             parallax_verdict,
             enrolled,
-            self.config.match_threshold,
+            &self.config,
         )
     }
 
@@ -281,7 +302,10 @@ where
             passive,
             blink,
             parallax: NonRigidParallaxChecker::new(config.parallax),
-            consensus: ConsensusTracker::new(config.consensus_frames),
+            consensus: ConsensusTracker::with_window(
+                config.consensus_frames,
+                config.consensus_window,
+            ),
             config,
         }
     }
@@ -360,7 +384,7 @@ where
             let probs = self.eye_state.classify_aligned(&aligned)?;
             let blink = self.blink.update(probs, detection.landmarks.nose, now);
             if !blink.state.is_verified() {
-                self.consensus.reset();
+                self.consensus.record_miss();
                 return Ok(FrameAuthOutcome::AwaitingBlink {
                     detection,
                     liveness: passive_score,
@@ -377,7 +401,7 @@ where
             passive_score,
             parallax_verdict,
             enrolled,
-            self.config.match_threshold,
+            &self.config,
         )
     }
 
@@ -401,13 +425,20 @@ fn match_aligned_with_consensus<E: FaceEmbedder>(
     liveness: Option<LivenessScore>,
     parallax: ParallaxVerdict,
     enrolled: &[Embedding],
-    match_threshold: f32,
+    config: &AuthPipelineConfig,
 ) -> Result<FrameAuthOutcome, VisionError> {
     let live_embedding = embedder.extract(aligned)?;
     let best_similarity = live_embedding.best_match_score(enrolled)?;
+    let active_threshold = effective_match_threshold(
+        config.match_threshold,
+        config.high_liveness_threshold,
+        config.high_liveness_match_threshold,
+        liveness,
+        parallax,
+    );
 
     if let Some(sim) = best_similarity
-        && sim >= match_threshold
+        && sim >= active_threshold
     {
         match consensus.record_pass(sim) {
             ConsensusStatus::Confirmed {
@@ -445,7 +476,9 @@ fn match_aligned_with_consensus<E: FaceEmbedder>(
         }
     }
 
-    consensus.reset();
+    // Sliding window (3 of 5): a single off-angle glance or blur frame degrades smoothly
+    // instead of wiping prior valid passes back to zero.
+    consensus.record_miss();
     Ok(FrameAuthOutcome::IdentityRejected {
         detection,
         liveness,
@@ -756,5 +789,61 @@ mod tests {
             .unwrap();
         assert!(f6.is_authenticated());
         assert_eq!(pipeline.embedder.calls, 3);
+    }
+
+    #[test]
+    fn high_liveness_and_sliding_window_accepts_off_axis_similarity_with_brief_miss() {
+        struct SequenceEmbedder {
+            vectors: Vec<Embedding>,
+            idx: usize,
+        }
+        impl FaceEmbedder for SequenceEmbedder {
+            fn extract(&mut self, _aligned_face: &Frame) -> Result<Embedding, VisionError> {
+                let emb = self.vectors[self.idx.min(self.vectors.len() - 1)].clone();
+                self.idx += 1;
+                Ok(emb)
+            }
+        }
+
+        let frame = Frame::from_rgb(320, 240, vec![160u8; 320 * 240 * 3]).unwrap();
+        let enrolled = vec![Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap()];
+
+        // sim = 0.70 (below base 0.72, but >= compensated 0.68 once 3D parallax is live with R=0.96)
+        let off_axis = Embedding::from_raw(&[0.70, (1.0_f32 - 0.49).sqrt(), 0.0]).unwrap();
+        let strong = Embedding::from_raw(&[0.85, (1.0_f32 - 0.7225).sqrt(), 0.0]).unwrap();
+        let brief_glance_miss = Embedding::from_raw(&[0.50, 0.866, 0.0]).unwrap();
+
+        let mut pipeline = AuthPipeline::new(
+            SequenceDetector::live_micro_motion(),
+            StubLiveness(LivenessScore::from_probabilities(0.02, 0.96, 0.02).unwrap()),
+            SequenceEmbedder {
+                // F1: pass (0.85), F2: pass (0.85), F3: brief miss (0.50), F4: pass via compensated 0.70 + live 3D parallax -> 3 of 4 passes!
+                vectors: vec![strong.clone(), strong, brief_glance_miss, off_axis],
+                idx: 0,
+            },
+            AuthPipelineConfig::default(),
+        );
+
+        assert!(
+            !pipeline
+                .evaluate_frame(&frame, &enrolled)
+                .unwrap()
+                .is_authenticated()
+        );
+        assert!(
+            !pipeline
+                .evaluate_frame(&frame, &enrolled)
+                .unwrap()
+                .is_authenticated()
+        );
+        assert!(matches!(
+            pipeline.evaluate_frame(&frame, &enrolled).unwrap(),
+            FrameAuthOutcome::IdentityRejected { .. }
+        ));
+        let f4 = pipeline.evaluate_frame(&frame, &enrolled).unwrap();
+        assert!(
+            f4.is_authenticated(),
+            "expected sliding window + high-liveness compensation to authenticate on frame 4, got {f4:?}"
+        );
     }
 }

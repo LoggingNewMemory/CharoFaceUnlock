@@ -322,9 +322,11 @@ fn render_performance_card(app: &CharoGuiApp, ui: &mut Ui) {
                             .color(Palette::PRIMARY_DARK),
                     );
                     ui.label(
-                        RichText::new("Threshold >= 0.72 (3-frame)\nMobileFaceNet 512-d")
-                            .font(font_regular(11.0))
-                            .color(Palette::TEXT_MUTED),
+                        RichText::new(
+                            "0.72 base (0.68 @ 3D >= 0.93)\n3-of-5 window · MobileFaceNet",
+                        )
+                        .font(font_regular(11.0))
+                        .color(Palette::TEXT_MUTED),
                     );
                 });
             });
@@ -566,7 +568,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             app.selected_policy == AuthPolicy::PassiveAndBlink,
             "Passive + Blink (Recommended)",
-            "MiniFASNet (>= 0.90) + 4-frame 3D parallax + live blink + 3-frame match consensus (>= 0.72).",
+            "MiniFASNet (>= 0.90) + 4-frame 3D parallax + eye-state blink (<= 0.25) + 3-of-5 consensus.",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::PassiveAndBlink
@@ -580,7 +582,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             app.selected_policy == AuthPolicy::Blink,
             "Blink Only",
-            "Batched MRL eye-state CNN blink + 4-frame 3D parallax + 3-frame match consensus (>= 0.72).",
+            "Batched MRL eye-state CNN blink (<= 0.25) + 4-frame 3D parallax + 3-of-5 match consensus.",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::Blink
@@ -594,7 +596,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             app.selected_policy == AuthPolicy::Passive,
             "No Blink (Hands-free)",
-            "MiniFASNet (>= 0.90) + 4-frame non-rigid 3D parallax + 3-frame consensus (~120 ms, no blink).",
+            "MiniFASNet (>= 0.90) + awake-eye (>= 0.45) + 4-frame 3D parallax + 3-of-5 consensus.",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::Passive
