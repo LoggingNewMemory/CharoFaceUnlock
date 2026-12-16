@@ -488,7 +488,8 @@ mod tests {
         let mut pipeline = BlinkAuthPipeline::new(
             StubDetector(Some(sample_face())),
             SequenceLandmarks {
-                openings: vec![6.0, 6.0, 6.0, 2.0, 2.0, 6.0, 6.0],
+                // 2 calibration frames (auto-armed) + 1 deep closed frame + 1 reopen frame
+                openings: vec![6.0, 6.0, 2.0, 6.0],
                 idx: 0,
             },
             CountingEmbedder {
@@ -516,7 +517,7 @@ mod tests {
                 .unwrap(),
             FrameAuthOutcome::AwaitingBlink {
                 blink: BlinkObservation {
-                    state: BlinkState::WaitingOpen,
+                    state: BlinkState::EyesClosed { closed_frames: 0 },
                     ..
                 },
                 ..
@@ -528,30 +529,6 @@ mod tests {
                 .unwrap(),
             FrameAuthOutcome::AwaitingBlink {
                 blink: BlinkObservation {
-                    state: BlinkState::EyesClosed { closed_frames: 0 },
-                    ..
-                },
-                ..
-            }
-        ));
-        assert!(matches!(
-            pipeline
-                .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(100))
-                .unwrap(),
-            FrameAuthOutcome::AwaitingBlink {
-                blink: BlinkObservation {
-                    state: BlinkState::EyesClosed { closed_frames: 1 },
-                    ..
-                },
-                ..
-            }
-        ));
-        assert!(matches!(
-            pipeline
-                .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(133))
-                .unwrap(),
-            FrameAuthOutcome::AwaitingBlink {
-                blink: BlinkObservation {
                     state: BlinkState::EyesClosed { closed_frames: 2 },
                     ..
                 },
@@ -560,11 +537,8 @@ mod tests {
         ));
         assert_eq!(pipeline.embedder.calls, 0);
 
-        let _ = pipeline
-            .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(166))
-            .unwrap();
         let final_outcome = pipeline
-            .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(200))
+            .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(100))
             .unwrap();
         assert!(final_outcome.is_authenticated());
         assert_eq!(pipeline.embedder.calls, 1);

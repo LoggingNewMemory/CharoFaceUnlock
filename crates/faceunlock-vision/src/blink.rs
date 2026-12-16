@@ -23,21 +23,24 @@ use faceunlock_core::{FaceMesh468, Point2D};
 pub struct BlinkConfig {
     /// Minimum raw per-eye EAR accepted during open-eye baseline calibration (default `0.18`).
     pub min_open_ear: f32,
-    /// Number of open frames averaged to establish per-eye baselines (default `5`).
+    /// Number of open frames averaged to establish per-eye baselines (default `2`, ~66ms).
     pub baseline_frames: u8,
-    /// EMA smoothing factor `alpha` applied to raw per-eye EAR (default `0.6`).
+    /// EMA smoothing factor `alpha` applied to raw per-eye EAR (default `0.80` for responsive blinks).
     pub ema_alpha: f32,
-    /// Both smoothed eyes must be `>= open_ratio * baseline` to count as open (default `0.85`).
+    /// Both smoothed eyes must be `>= open_ratio * baseline` to count as open (default `0.82`).
     pub open_ratio: f32,
-    /// Both smoothed eyes must drop `<= close_ratio * baseline` to count as closed (default `0.75`, >=25% symmetrical drop).
+    /// Moderate closure threshold: both eyes `<= close_ratio * baseline` for `min_closed_frames` (default `0.80`).
     pub close_ratio: f32,
-    /// Minimum consecutive closed frames required to reject 1-frame landmark glitches (default `2`).
+    /// Deep symmetrical closure threshold: both eyes `<= deep_close_ratio * baseline` confirms even on a
+    /// single 33ms fast-blink frame (default `0.72`, >=28% simultaneous plunge on both eyes).
+    pub deep_close_ratio: f32,
+    /// Minimum consecutive moderate-closed frames required when closure is shallower than `deep_close_ratio` (default `2`).
     pub min_closed_frames: u8,
-    /// Maximum consecutive closed frames before treating as prolonged eye closure and resetting (default `12`).
+    /// Maximum consecutive closed frames before treating as prolonged eye closure and resetting (default `15`).
     pub max_closed_frames: u8,
     /// Maximum mid-reopening transition frames allowed between `close_ratio` and `open_ratio` (default `8`).
     pub max_reopen_frames: u8,
-    /// Maximum nose-tip pixel shift between consecutive frames before resetting as head movement (default `10.0`).
+    /// Maximum nose-tip pixel shift between consecutive frames before resetting as head movement (default `15.0`).
     pub max_head_shift_px: f32,
     /// Maximum duration allowed from entering open state to completing a blink (default `5s`).
     pub window: Duration,
@@ -47,14 +50,15 @@ impl Default for BlinkConfig {
     fn default() -> Self {
         Self {
             min_open_ear: 0.18,
-            baseline_frames: 5,
-            ema_alpha: 0.6,
-            open_ratio: 0.85,
-            close_ratio: 0.75,
+            baseline_frames: 2,
+            ema_alpha: 0.80,
+            open_ratio: 0.82,
+            close_ratio: 0.80,
+            deep_close_ratio: 0.72,
             min_closed_frames: 2,
-            max_closed_frames: 12,
+            max_closed_frames: 15,
             max_reopen_frames: 8,
-            max_head_shift_px: 10.0,
+            max_head_shift_px: 15.0,
             window: Duration::from_secs(5),
         }
     }
@@ -237,7 +241,8 @@ impl BlinkVerifier {
                 self.baseline_right = (self.baseline_right * n + raw_right) / (n + 1.0);
                 let next_samples = samples.saturating_add(1);
                 if next_samples >= self.config.baseline_frames.max(1) {
-                    self.state = BlinkState::WaitingOpen;
+                    // All calibration frames were already open, so arm immediately for blink.
+                    self.state = BlinkState::EyesClosed { closed_frames: 0 };
                     self.window_start = Some(now);
                 } else {
                     self.state = BlinkState::Calibrating {
@@ -257,6 +262,8 @@ impl BlinkVerifier {
         let open_r = ear_r >= self.baseline_right * self.config.open_ratio;
         let closed_l = ear_l <= self.baseline_left * self.config.close_ratio;
         let closed_r = ear_r <= self.baseline_right * self.config.close_ratio;
+        let deep_closed_l = ear_l <= self.baseline_left * self.config.deep_close_ratio;
+        let deep_closed_r = ear_r <= self.baseline_right * self.config.deep_close_ratio;
 
         self.state = match self.state {
             BlinkState::Calibrating { .. } => unreachable!(),
@@ -270,7 +277,14 @@ impl BlinkVerifier {
             }
             BlinkState::EyesClosed { closed_frames } => {
                 if closed_l && closed_r {
-                    let next = closed_frames.saturating_add(1);
+                    // A deep symmetrical plunge (<= 0.72x on BOTH eyes) immediately satisfies
+                    // min_closed_frames so fast 1-frame natural blinks at 30fps aren't missed.
+                    let increment = if deep_closed_l && deep_closed_r {
+                        self.config.min_closed_frames.max(1)
+                    } else {
+                        1
+                    };
+                    let next = closed_frames.saturating_add(increment);
                     if next > self.config.max_closed_frames {
                         BlinkState::WaitingOpen
                     } else {
@@ -281,18 +295,25 @@ impl BlinkVerifier {
                 } else if open_l && open_r && closed_frames >= self.config.min_closed_frames {
                     BlinkState::Verified
                 } else if closed_frames == 0 {
-                    // Ready for blink; stay armed while eyes are open or slightly glancing.
+                    // Gently adapt baseline while eyes remain relaxed & clearly open so
+                    // initial wide-eyed calibration never locks out normal relaxed reopening.
+                    if open_l && open_r {
+                        self.baseline_left =
+                            (self.baseline_left * 0.96 + ear_l * 0.04).max(self.config.min_open_ear);
+                        self.baseline_right = (self.baseline_right * 0.96 + ear_r * 0.04)
+                            .max(self.config.min_open_ear);
+                    }
                     BlinkState::EyesClosed { closed_frames: 0 }
                 } else if closed_frames >= self.config.min_closed_frames
                     && self.config.max_reopen_frames > 0
                 {
-                    // Eyelids are mid-reopen after a valid multi-frame closure.
+                    // Eyelids are mid-reopen after a valid closure.
                     BlinkState::Reopening {
                         closed_frames,
                         frames: 1,
                     }
                 } else {
-                    // Single-frame dip/glitch -> reject and require clean open state again.
+                    // Single-frame shallow dip/glitch -> reject and require clean open state again.
                     BlinkState::WaitingOpen
                 }
             }
@@ -358,44 +379,57 @@ mod tests {
 
     fn calibrate_open(verifier: &mut BlinkVerifier, t0: Instant, ear: f32) {
         let nose = Point2D::new(320.0, 240.0);
-        // 5 calibration frames + 1 open arming frame
-        for i in 0..6 {
+        // 2 calibration frames arm immediately for blink
+        for i in 0..2 {
             verifier.update(ear, ear, nose, t0 + Duration::from_millis(i * 33));
         }
         assert_eq!(verifier.state(), BlinkState::EyesClosed { closed_frames: 0 });
     }
 
     #[test]
-    fn symmetrical_multi_frame_blink_verifies() {
+    fn fast_deep_single_frame_blink_verifies() {
         let t0 = Instant::now();
         let nose = Point2D::new(320.0, 240.0);
         let mut verifier = BlinkVerifier::new(BlinkConfig::default());
-        calibrate_open(&mut verifier, t0, 0.30);
+        calibrate_open(&mut verifier, t0, 0.33);
 
-        // Two consecutive symmetrical closed frames (~0.10 raw -> EMA drops well below 0.62*0.30=0.186)
-        let o1 = verifier.update(0.10, 0.10, nose, t0 + Duration::from_millis(230));
-        assert_eq!(o1.state, BlinkState::EyesClosed { closed_frames: 1 });
+        // Quick 30fps natural blink: 1 deep closed frame (raw 0.20 -> EMA 0.226 <= 0.72*0.33=0.237)
+        let o1 = verifier.update(0.20, 0.20, nose, t0 + Duration::from_millis(100));
+        assert_eq!(o1.state, BlinkState::EyesClosed { closed_frames: 2 });
 
-        let o2 = verifier.update(0.10, 0.10, nose, t0 + Duration::from_millis(263));
-        assert_eq!(o2.state, BlinkState::EyesClosed { closed_frames: 2 });
-
-        // Reopening (EMA takes 1–2 frames to cross 0.85 * 0.30 = 0.255)
-        verifier.update(0.30, 0.30, nose, t0 + Duration::from_millis(296));
-        let final_obs = verifier.update(0.30, 0.30, nose, t0 + Duration::from_millis(329));
+        let final_obs = verifier.update(0.31, 0.31, nose, t0 + Duration::from_millis(133));
         assert_eq!(final_obs.state, BlinkState::Verified);
         assert!(verifier.is_verified());
     }
 
     #[test]
-    fn single_frame_glitch_is_rejected() {
+    fn moderate_two_frame_blink_verifies() {
         let t0 = Instant::now();
         let nose = Point2D::new(320.0, 240.0);
         let mut verifier = BlinkVerifier::new(BlinkConfig::default());
         calibrate_open(&mut verifier, t0, 0.30);
 
-        // Only 1 closed frame, then immediately back open -> must NOT verify
-        verifier.update(0.08, 0.08, nose, t0 + Duration::from_millis(230));
-        let obs = verifier.update(0.30, 0.30, nose, t0 + Duration::from_millis(263));
+        // Softer 2-frame blink (raw 0.225 -> EMA 0.240 <= 0.80*0.30, above 0.72*0.30=0.216)
+        let o1 = verifier.update(0.225, 0.225, nose, t0 + Duration::from_millis(100));
+        assert_eq!(o1.state, BlinkState::EyesClosed { closed_frames: 1 });
+
+        let o2 = verifier.update(0.225, 0.225, nose, t0 + Duration::from_millis(133));
+        assert_eq!(o2.state, BlinkState::EyesClosed { closed_frames: 2 });
+
+        let final_obs = verifier.update(0.29, 0.29, nose, t0 + Duration::from_millis(166));
+        assert_eq!(final_obs.state, BlinkState::Verified);
+    }
+
+    #[test]
+    fn single_frame_shallow_glitch_is_rejected() {
+        let t0 = Instant::now();
+        let nose = Point2D::new(320.0, 240.0);
+        let mut verifier = BlinkVerifier::new(BlinkConfig::default());
+        calibrate_open(&mut verifier, t0, 0.30);
+
+        // 1-frame moderate jitter dip (raw 0.225 -> EMA 0.240, NOT deep), then back open -> rejected
+        verifier.update(0.225, 0.225, nose, t0 + Duration::from_millis(100));
+        let obs = verifier.update(0.30, 0.30, nose, t0 + Duration::from_millis(133));
         assert_eq!(obs.state, BlinkState::WaitingOpen);
         assert!(!verifier.is_verified());
     }

@@ -481,15 +481,12 @@ mod tests {
         let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
 
         // Script:
-        // Blink: 2 calib + 1 open arm + 2 closed + 2 reopen
+        // Blink: 2 calib (auto-armed) + 1 deep closed + 1 reopen
         // Poses (2 frames each): Center(0,0), Up(pitch_dz=-45 -> +24°), Down(+45 -> -24°), Left(yaw_dz=+45 -> -24°), Right(yaw_dz=-45 -> +24°)
         let mut script = vec![
             (6.0, 0.0, 0.0),
             (6.0, 0.0, 0.0),
-            (6.0, 0.0, 0.0),
             (2.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (6.0, 0.0, 0.0),
             (6.0, 0.0, 0.0),
         ];
         for (yaw_dz, pitch_dz) in [
