@@ -121,8 +121,8 @@ Supported PAM module arguments:
 
 ## KDE Plasma Notes
 
-- **Lock screen (`kscreenlocker` / `Meta+L`)**: Starts PAM automatically when waking the lock screen.
-- **Boot login (`plasmalogin`)**: KDE's `plasma-login-greeter` does not start PAM until the login form is submitted. On the login screen, look at the camera and press **Enter** to trigger face unlock (your password is not required).
+- **Lock screen (`kscreenlocker` / `Meta+L`)**: On Plasma 6.8+, `setup.sh` automatically configures KDE's native parallel `/etc/pam.d/kde-face` service and sets `[Authenticators] Face=true` in `~/.config/kscreenlockerrc` for **direct unlock without clicking an "Unlock" button**, keeping `/etc/pam.d/kde` pure password in parallel. Older Plasma versions fall back to `/etc/pam.d/kde`.
+- **Boot login (`plasmalogin` / `sddm`)**: Display manager greeters do not start PAM until the login form is submitted. On the login screen, look at the camera and press **Enter** to trigger face unlock (your password is not required). SDDM themes also render PAM status messages (`onInformationMessage`) below the password field.
 - **KWallet / GNOME Keyring**: Logging in on boot via face unlock bypasses password-based `pam_unix`, so encrypted wallets will not auto-unlock until entered once (standard behavior for all non-password PAM authenticators, including fingerprint readers).
 
 ## Useful Commands

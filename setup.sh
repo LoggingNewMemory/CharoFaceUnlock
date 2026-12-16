@@ -125,6 +125,84 @@ service_exists() {
     [[ -f "${PAM_DIR}/${svc}" || -f "${VENDOR_PAM_DIR}/${svc}" ]]
 }
 
+supports_kde_face() {
+    if [[ -n "${CHARO_KDE_FACE:-}" ]]; then
+        [[ "${CHARO_KDE_FACE}" == "1" || "${CHARO_KDE_FACE}" == "true" ]]
+        return $?
+    fi
+    local bin
+    for bin in /usr/lib/kscreenlocker_greet /usr/libexec/kscreenlocker_greet /usr/lib/x86_64-linux-gnu/libexec/kscreenlocker_greet; do
+        if [[ -f "${bin}" ]] && grep -aq 'kde-face' "${bin}" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+set_kde_face_config() {
+    local enabled="$1"
+    # Avoid mutating the real user's Plasma config during isolated CHARO_PAM_DIR dry runs.
+    if [[ "${PAM_DIR}" != "/etc/pam.d" ]]; then
+        echo "  [DRY-RUN]  kscreenlockerrc [Authenticators] Face=${enabled}"
+        return 0
+    fi
+
+    local target_user="${SUDO_USER:-}"
+    if [[ -z "${target_user}" || "${target_user}" == "root" ]]; then
+        echo "  [NOTE]     Run as your user: kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face ${enabled}"
+        return 0
+    fi
+
+    if ! command -v kwriteconfig6 >/dev/null 2>&1; then
+        echo "  [NOTE]     kwriteconfig6 not found; set [Authenticators] Face=${enabled} in ~${target_user}/.config/kscreenlockerrc"
+        return 0
+    fi
+
+    if [[ "${enabled}" == "true" ]]; then
+        sudo -u "${target_user}" kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face true
+        echo "  [UPDATED]  ~${target_user}/.config/kscreenlockerrc -> [Authenticators] Face=true"
+    else
+        sudo -u "${target_user}" kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face --delete
+        echo "  [REMOVED]  ~${target_user}/.config/kscreenlockerrc -> [Authenticators] Face"
+    fi
+}
+
+apply_kde_face_service() {
+    local pam_line="$1"
+    local target="${PAM_DIR}/kde-face"
+
+    mkdir -p "${PAM_DIR}"
+
+    # Remove any legacy pam_faceunlock.so entry from /etc/pam.d/kde so face unlock does not run twice
+    # or trigger kscreenlocker's interactive "Unlock" confirmation button.
+    remove_from_pam_service "kde"
+
+    local tmp
+    tmp="$(mktemp)"
+    cat > "${tmp}" <<EOF
+#%PAM-1.0
+# Managed by CharoFaceUnlock (setup.sh) for KDE Plasma 6.8+ native direct face unlock.
+# Runs in parallel with ${PAM_DIR}/kde (password). Keep 'auth required pam_deny.so' so
+# PAM_IGNORE (timeout, low light, spoof, or daemon offline) always fails closed here.
+
+auth       required     pam_shells.so
+auth       requisite    pam_nologin.so
+auth       requisite    pam_faillock.so      preauth
+${pam_line}
+auth       required     pam_deny.so
+auth       required     pam_env.so
+
+account    include      system-local-login
+password   required     pam_deny.so
+session    include      system-local-login
+EOF
+    chmod 644 "${tmp}"
+    mv "${tmp}" "${target}"
+    echo "  [UPDATED]  ${target} (native direct unlock) -> ${pam_line}"
+
+    set_kde_face_config "true"
+}
+
 detect_available_services() {
     AVAILABLE_SERVICES=()
     for svc in "${ALL_CANDIDATE_SERVICES[@]}"; do
@@ -165,12 +243,23 @@ remove_all_pam() {
     for svc in "${ALL_CANDIDATE_SERVICES[@]}"; do
         remove_from_pam_service "${svc}"
     done
+    if [[ -f "${PAM_DIR}/kde-face" ]] && grep -q 'pam_faceunlock\.so' "${PAM_DIR}/kde-face"; then
+        rm -f "${PAM_DIR}/kde-face"
+        echo "  [REMOVED]  ${PAM_DIR}/kde-face"
+        set_kde_face_config "false"
+    fi
     echo "Done."
 }
 
 apply_to_pam_service() {
     local svc="$1"
     local pam_line="$2"
+
+    if [[ "${svc}" == "kde-face" ]] || { [[ "${svc}" == "kde" ]] && supports_kde_face; }; then
+        apply_kde_face_service "${pam_line}"
+        return 0
+    fi
+
     local target="${PAM_DIR}/${svc}"
     local vendor="${VENDOR_PAM_DIR}/${svc}"
     local backup="${target}.charofaceunlock.bak"

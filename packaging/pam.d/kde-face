@@ -1,0 +1,19 @@
+#%PAM-1.0
+# Sample PAM configuration for KDE Plasma 6.8+ native parallel face unlock (/etc/pam.d/kde-face)
+# Used by kscreenlocker when [Authenticators] Face=true is enabled in ~/.config/kscreenlockerrc.
+#
+# Because this runs in parallel with /etc/pam.d/kde (password), unlocking succeeds
+# immediately without an extra "Unlock" button, while password auth stays untouched.
+# IMPORTANT: Keep 'auth required pam_deny.so' after pam_faceunlock.so so PAM_IGNORE
+# (timeout, low light, spoof, or daemon offline) always fails closed on this stack.
+
+auth       required     pam_shells.so
+auth       requisite    pam_nologin.so
+auth       requisite    pam_faillock.so      preauth
+auth       sufficient   pam_faceunlock.so    timeout=5000 policy=passive-and-blink
+auth       required     pam_deny.so
+auth       required     pam_env.so
+
+account    include      system-local-login
+password   required     pam_deny.so
+session    include      system-local-login
