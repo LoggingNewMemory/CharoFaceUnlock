@@ -201,7 +201,7 @@ pub fn card_frame() -> Frame {
         .fill(Palette::CARD)
         .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
         .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::same(20))
+        .inner_margin(Margin::same(16))
 }
 
 /// Nested parchment tile frame inside a card (12px radius).

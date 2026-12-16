@@ -32,8 +32,8 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Charo Face Unlock")
         .with_app_id("charofaceunlock")
-        .with_inner_size([1180.0, 720.0])
-        .with_min_inner_size([920.0, 560.0]);
+        .with_inner_size([980.0, 600.0])
+        .with_min_inner_size([680.0, 480.0]);
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }

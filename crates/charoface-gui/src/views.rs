@@ -47,31 +47,37 @@ pub fn render_active_page(app: &mut CharoGuiApp, ui: &mut Ui) {
 fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_banner_if_any(app, ui);
     if app.status_banner.is_some() {
-        ui.add_space(12.0);
+        ui.add_space(10.0);
     }
 
     let full_w = ui.available_width();
-    let gap = 22.0;
-    let half_w = ((full_w - gap) * 0.5).max(300.0);
+    let gap = 16.0;
 
-    // Matches the user's Stitch "Dashboard" screen: clean 2-card side-by-side workspace.
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        ui.allocate_ui_with_layout(
-            Vec2::new(half_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                render_liveness_mode_card(app, ui);
-            },
-        );
-        ui.allocate_ui_with_layout(
-            Vec2::new(half_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                render_pam_services_card(app, ui);
-            },
-        );
-    });
+    // Responsive 2-card Stitch "Dashboard": side-by-side when wide, stacked cleanly when compact.
+    if full_w >= 620.0 {
+        let half_w = (full_w - gap) * 0.5;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                Vec2::new(half_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    render_liveness_mode_card(app, ui);
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(half_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    render_pam_services_card(app, ui);
+                },
+            );
+        });
+    } else {
+        render_liveness_mode_card(app, ui);
+        ui.add_space(gap);
+        render_pam_services_card(app, ui);
+    }
 }
 
 fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) {
@@ -612,15 +618,43 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(
-            RichText::new("Linux-PAM Services (/etc/pam.d)")
-                .font(font_semibold(15.5))
-                .color(Palette::TEXT_PRIMARY),
+        split_row(
+            ui,
+            |ui| {
+                ui.label(
+                    RichText::new("Linux-PAM Services (/etc/pam.d)")
+                        .font(font_semibold(15.0))
+                        .color(Palette::TEXT_PRIMARY),
+                );
+            },
+            |ui| {
+                if app.pam_dirty && !app.busy_action {
+                    if small_primary_button(ui, "Apply").clicked() {
+                        apply_now = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Reset")
+                                    .font(font_regular(11.5))
+                                    .color(Palette::TEXT_SECONDARY),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        discard_now = true;
+                    }
+                }
+            },
         );
-        ui.label(
-            RichText::new("Fails open (PAM_IGNORE) to password on timeout or low light.")
-                .font(font_regular(12.0))
-                .color(Palette::TEXT_SECONDARY),
+        ui.add(
+            egui::Label::new(
+                RichText::new("Fails open (PAM_IGNORE) to password on timeout or low light.")
+                    .font(font_regular(11.5))
+                    .color(Palette::TEXT_SECONDARY),
+            )
+            .wrap(),
         );
 
         ui.add_space(10.0);
@@ -632,30 +666,41 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             let subtitle = entry.subtitle.clone();
             let available = entry.available;
 
+            let text_max_w = (ui.available_width() - 56.0).max(120.0);
             split_row(
                 ui,
                 |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new(&display_name)
-                                .font(font_semibold(13.0))
-                                .color(if available {
-                                    Palette::TEXT_PRIMARY
-                                } else {
-                                    Palette::TEXT_MUTED
-                                }),
-                        );
-                        ui.label(
-                            RichText::new(if available {
-                                subtitle.as_str()
-                            } else {
-                                "Service not installed on this machine"
-                            })
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
-                        );
-                    });
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_max_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&display_name)
+                                        .font(font_semibold(13.0))
+                                        .color(if available {
+                                            Palette::TEXT_PRIMARY
+                                        } else {
+                                            Palette::TEXT_MUTED
+                                        }),
+                                )
+                                .wrap(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(if available {
+                                        subtitle.as_str()
+                                    } else {
+                                        "Service not installed on this machine"
+                                    })
+                                    .font(font_regular(11.0))
+                                    .color(Palette::TEXT_SECONDARY),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
                 },
                 |ui| {
                     let enabled = &mut app.pam_toggles[idx];
@@ -672,40 +717,6 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 soft_divider(ui);
                 ui.add_space(6.0);
             }
-        }
-
-        if app.pam_dirty {
-            ui.add_space(12.0);
-            split_row(
-                ui,
-                |ui| {
-                    ui.label(
-                        RichText::new("Unsaved changes (syncs /etc/pam.d/* via Polkit)")
-                            .font(font_regular(11.5))
-                            .color(Palette::GOLD_TEXT),
-                    );
-                },
-                |ui| {
-                    ui.add_enabled_ui(!app.busy_action, |ui| {
-                        if small_primary_button(ui, "Apply PAM Changes").clicked() {
-                            apply_now = true;
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Discard")
-                                        .font(font_regular(11.5))
-                                        .color(Palette::TEXT_SECONDARY),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            discard_now = true;
-                        }
-                    });
-                },
-            );
         }
     });
 

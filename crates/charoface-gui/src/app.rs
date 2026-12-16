@@ -400,20 +400,20 @@ impl CharoGuiApp {
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("charo_sidebar")
-            .exact_size(236.0)
+            .exact_size(212.0)
             .resizable(false)
             .frame(
                 Frame::new()
                     .fill(Palette::SIDEBAR)
                     .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
-                    .inner_margin(Margin::symmetric(16, 18)),
+                    .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ui, |ui| {
                 // Brand header (matches Stitch "Dashboard" clean rail with Designs/Icon.png)
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     if let Some(ref icon_tex) = self.brand_icon {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
                         ui.painter().image(
                             icon_tex.id(),
                             rect,
@@ -423,7 +423,7 @@ impl CharoGuiApp {
                     }
                     ui.label(
                         RichText::new("Charo Face Unlock")
-                            .font(font_semibold(16.0))
+                            .font(font_semibold(15.0))
                             .color(Palette::PRIMARY_DARK),
                     );
                 });
@@ -458,7 +458,7 @@ impl eframe::App for CharoGuiApp {
             .frame(
                 Frame::new()
                     .fill(Palette::BACKGROUND)
-                    .inner_margin(Margin::symmetric(28, 22)),
+                    .inner_margin(Margin::symmetric(20, 18)),
             )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
