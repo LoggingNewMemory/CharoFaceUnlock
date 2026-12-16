@@ -21,6 +21,7 @@ CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a ligh
 | `faceunlock-ctl` | CLI for face enrollment (`enroll`), live local testing (`verify`), profile management (`list`, `remove`), and daemon checks (`ping`, `auth`). |
 | `faceunlockd` | Persistent systemd daemon preloading all ONNX models (~70–100 ms startup), serving `/run/faceunlockd/faceunlockd.sock`, and managing on-demand webcam access. |
 | `pam-faceunlock` | Minimal `cdylib` (`pam_faceunlock.so`) implementing `pam_sm_authenticate` and `pam_sm_setcred`. |
+| `faceunlock-gui` | Native Rust desktop dashboard (`eframe` / `egui`) matching the Charo Face Unlock design system with live on-demand V4L2 preview, PAM toggles, liveness switcher, and journal events. |
 
 ## Requirements
 

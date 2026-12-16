@@ -6,6 +6,7 @@ members = [
     "crates/faceunlock-ctl",
     "crates/faceunlockd",
     "crates/pam-faceunlock",
+    "crates/faceunlock-gui",
 ]
 
 [workspace.package]

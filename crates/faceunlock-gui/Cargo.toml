@@ -1,0 +1,17 @@
+[package]
+name = "faceunlock-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "faceunlock-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "wayland", "x11"] }
+faceunlock-core.workspace = true
+faceunlock-vision.workspace = true
+libc.workspace = true
+wuff = "0.2"

@@ -1,0 +1,523 @@
+// CharoFaceUnlock - Rust based Face Unlock for Linux
+// Copyright (C) 2026 Kana Wesley Yamada
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! Charo Face Unlock visual design system tokens and custom egui widgets
+//! matching the Stitch Dashboard (warm cream, espresso brown, honey gold, emerald green).
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
+    Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
+
+const GOOGLE_SANS_REGULAR_WOFF2: &[u8] =
+    include_bytes!("../assets/fonts/GoogleSansFlex-Regular.woff2");
+const GOOGLE_SANS_SEMIBOLD_WOFF2: &[u8] =
+    include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.woff2");
+
+const FONT_REGULAR_KEY: &str = "google_sans_regular";
+const FONT_SEMIBOLD_KEY: &str = "google_sans_semibold";
+
+/// Returns a Google Sans Regular [`FontId`] at `size` points.
+pub fn font_regular(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Returns a Google Sans SemiBold [`FontId`] at `size` points.
+pub fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_SEMIBOLD_KEY.into()))
+}
+
+/// Canonical color palette extracted from the Charo Face Unlock Stitch Design System.
+pub struct Palette;
+
+impl Palette {
+    // Surfaces
+    pub const BACKGROUND: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xF5);
+    pub const SIDEBAR: Color32 = Color32::from_rgb(0xF9, 0xF2, 0xEF);
+    pub const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+    pub const SURFACE_LOW: Color32 = Color32::from_rgb(0xF9, 0xF2, 0xEF);
+    pub const SURFACE_CONTAINER: Color32 = Color32::from_rgb(0xF3, 0xEC, 0xEA);
+    pub const OUTLINE_VARIANT: Color32 = Color32::from_rgb(0xD4, 0xC3, 0xBC);
+    pub const OUTLINE_SOFT: Color32 = Color32::from_rgb(0xE6, 0xD9, 0xD3);
+
+    // Primary (Espresso Brown)
+    pub const PRIMARY: Color32 = Color32::from_rgb(0x43, 0x27, 0x1A);
+    pub const PRIMARY_DARK: Color32 = Color32::from_rgb(0x2B, 0x13, 0x07);
+    pub const ON_PRIMARY: Color32 = Color32::WHITE;
+
+    // Text
+    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0x21, 0x1A, 0x14);
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x50, 0x44, 0x3F);
+    pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x82, 0x74, 0x6F);
+
+    // Secondary (Honey Gold)
+    pub const GOLD_HIGHLIGHT: Color32 = Color32::from_rgb(0xFD, 0xB6, 0x48);
+    pub const GOLD_TINT: Color32 = Color32::from_rgb(0xFF, 0xEE, 0xDC);
+    pub const GOLD_BG_SELECTED: Color32 = Color32::from_rgb(0xFF, 0xF5, 0xE6);
+    pub const GOLD_TEXT: Color32 = Color32::from_rgb(0x70, 0x49, 0x00);
+
+    // Tertiary (Emerald Green)
+    pub const EMERALD: Color32 = Color32::from_rgb(0x0F, 0x51, 0x32);
+    pub const EMERALD_DOT: Color32 = Color32::from_rgb(0x19, 0x7A, 0x4B);
+    pub const EMERALD_TINT: Color32 = Color32::from_rgb(0xB0, 0xF1, 0xC7);
+    pub const EMERALD_TEXT: Color32 = Color32::from_rgb(0x00, 0x36, 0x1E);
+
+    // Error / Warning
+    pub const ERROR_TINT: Color32 = Color32::from_rgb(0xFF, 0xDA, 0xD6);
+    pub const ERROR_TEXT: Color32 = Color32::from_rgb(0x93, 0x00, 0x0A);
+
+    // Camera viewfinder
+    pub const VIEWPORT_BG: Color32 = Color32::from_rgb(0x30, 0x1A, 0x0D);
+    pub const VIEWPORT_HUD: Color32 = Color32::from_rgba_premultiplied(0x22, 0x12, 0x09, 0xCC);
+    pub const VIEWPORT_HUD_TEXT: Color32 = Color32::from_rgb(0xF6, 0xEF, 0xEC);
+
+    // Disabled switch track
+    pub const SWITCH_OFF: Color32 = Color32::from_rgb(0xDF, 0xD9, 0xD6);
+}
+
+/// Applies the Charo Face Unlock light warm-cream visuals and embedded Google Sans WOFF2 fonts.
+pub fn apply_theme(ctx: &egui::Context) {
+    install_google_sans_fonts(ctx);
+
+    let mut visuals = egui::Visuals::light();
+    visuals.panel_fill = Palette::BACKGROUND;
+    visuals.window_fill = Palette::CARD;
+    visuals.faint_bg_color = Palette::SURFACE_LOW;
+    visuals.extreme_bg_color = Palette::CARD;
+    visuals.override_text_color = Some(Palette::TEXT_PRIMARY);
+
+    visuals.widgets.noninteractive.bg_fill = Palette::SURFACE_LOW;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Palette::OUTLINE_VARIANT);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Palette::TEXT_PRIMARY);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(12);
+
+    visuals.widgets.inactive.bg_fill = Palette::CARD;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, Palette::OUTLINE_VARIANT);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Palette::TEXT_PRIMARY);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
+
+    visuals.widgets.hovered.bg_fill = Palette::SURFACE_CONTAINER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Palette::PRIMARY);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Palette::TEXT_PRIMARY);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
+
+    visuals.widgets.active.bg_fill = Palette::PRIMARY;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, Palette::PRIMARY);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Palette::ON_PRIMARY);
+    visuals.widgets.active.corner_radius = CornerRadius::same(10);
+
+    visuals.selection.bg_fill = Palette::GOLD_TINT;
+    visuals.selection.stroke = Stroke::new(1.0, Palette::GOLD_HIGHLIGHT);
+
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.global_style()).clone();
+    style.spacing.item_spacing = Vec2::new(10.0, 10.0);
+    style.spacing.button_padding = Vec2::new(14.0, 8.0);
+    style.spacing.scroll.bar_width = 7.0;
+    ctx.set_global_style(style);
+}
+
+/// Decompresses the bundled Google Sans Flex WOFF2 assets and registers them as the primary
+/// typeface for all font families (`Proportional`, `Monospace`, and `google_sans_semibold`).
+fn install_google_sans_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    if let Ok(regular_ttf) = wuff::decompress_woff2(GOOGLE_SANS_REGULAR_WOFF2) {
+        fonts.font_data.insert(
+            FONT_REGULAR_KEY.to_owned(),
+            Arc::new(FontData::from_owned(regular_ttf)),
+        );
+        if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
+            prop.insert(0, FONT_REGULAR_KEY.to_owned());
+        }
+        if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
+            mono.insert(0, FONT_REGULAR_KEY.to_owned());
+        }
+    }
+
+    if let Ok(semibold_ttf) = wuff::decompress_woff2(GOOGLE_SANS_SEMIBOLD_WOFF2) {
+        fonts.font_data.insert(
+            FONT_SEMIBOLD_KEY.to_owned(),
+            Arc::new(FontData::from_owned(semibold_ttf)),
+        );
+        fonts.families.insert(
+            FontFamily::Name(FONT_SEMIBOLD_KEY.into()),
+            vec![FONT_SEMIBOLD_KEY.to_owned(), FONT_REGULAR_KEY.to_owned()],
+        );
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+/// Standard white elevated card with subtle 1px warm outline and 16px corner radius.
+pub fn card_frame() -> Frame {
+    Frame::new()
+        .fill(Palette::CARD)
+        .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(20))
+}
+
+/// Nested parchment tile frame inside a card (12px radius).
+pub fn subtile_frame() -> Frame {
+    Frame::new()
+        .fill(Palette::SURFACE_LOW)
+        .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(14, 12))
+}
+
+/// Compact pill badge style options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillTone {
+    Emerald,
+    Gold,
+    Error,
+    Neutral,
+}
+
+impl PillTone {
+    fn colors(self) -> (Color32, Color32, Color32) {
+        match self {
+            PillTone::Emerald => (
+                Palette::EMERALD_TINT,
+                Palette::EMERALD_TEXT,
+                Palette::EMERALD_DOT,
+            ),
+            PillTone::Gold => (
+                Palette::GOLD_TINT,
+                Palette::GOLD_TEXT,
+                Palette::GOLD_HIGHLIGHT,
+            ),
+            PillTone::Error => (
+                Palette::ERROR_TINT,
+                Palette::ERROR_TEXT,
+                Palette::ERROR_TEXT,
+            ),
+            PillTone::Neutral => (
+                Palette::SURFACE_CONTAINER,
+                Palette::TEXT_SECONDARY,
+                Palette::TEXT_MUTED,
+            ),
+        }
+    }
+}
+
+/// Renders a full-pill semantic status badge (optionally with a leading dot).
+pub fn status_pill(ui: &mut Ui, label: &str, tone: PillTone, with_dot: bool) {
+    let (bg, fg, dot) = tone.colors();
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if with_dot {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.2, dot);
+                }
+                ui.label(RichText::new(label).font(font_semibold(11.5)).color(fg));
+            });
+        });
+}
+
+/// Renders a compact monospace chip (used for model names, timeouts, and metadata).
+pub fn mono_chip(ui: &mut Ui, label: &str, dot_color: Option<Color32>) {
+    Frame::new()
+        .fill(Palette::SURFACE_LOW)
+        .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if let Some(color) = dot_color {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(6.5), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.0, color);
+                }
+                ui.label(
+                    RichText::new(label)
+                        .font(font_regular(11.5))
+                        .color(Palette::TEXT_PRIMARY),
+                );
+            });
+        });
+}
+
+/// Renders a rich espresso-brown primary action button.
+pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
+    let button = egui::Button::new(
+        RichText::new(label)
+            .font(font_semibold(13.0))
+            .color(Palette::ON_PRIMARY),
+    )
+    .fill(Palette::PRIMARY)
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(10))
+    .min_size(Vec2::new(0.0, 36.0));
+    ui.add(button)
+}
+
+/// Renders a warm white outlined secondary action button.
+pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
+    let button = egui::Button::new(
+        RichText::new(label)
+            .font(font_semibold(13.0))
+            .color(Palette::TEXT_PRIMARY),
+    )
+    .fill(Palette::CARD)
+    .stroke(Stroke::new(1.0, Palette::OUTLINE_VARIANT))
+    .corner_radius(CornerRadius::same(10))
+    .min_size(Vec2::new(0.0, 36.0));
+    ui.add(button)
+}
+
+/// Renders a compact espresso button (e.g., Recalibrate Glasses).
+pub fn small_primary_button(ui: &mut Ui, label: &str) -> Response {
+    let button = egui::Button::new(
+        RichText::new(label)
+            .font(font_semibold(12.0))
+            .color(Palette::ON_PRIMARY),
+    )
+    .fill(Palette::PRIMARY)
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(9))
+    .min_size(Vec2::new(0.0, 30.0));
+    ui.add(button)
+}
+
+/// Renders a custom smooth emerald/parchment pill toggle switch.
+pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let desired_size = Vec2::new(40.0, 22.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+        let radius = rect.height() * 0.5;
+        let track_color = if *on {
+            Palette::EMERALD
+        } else {
+            Palette::SWITCH_OFF
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius as u8), track_color);
+
+        let knob_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let knob_center = Pos2::new(knob_x, rect.center().y);
+        ui.painter()
+            .circle_filled(knob_center, radius - 3.0, Color32::WHITE);
+    }
+
+    response
+}
+
+/// Renders a selectable radio card matching the Anti-Spoofing Liveness Mode section.
+pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Response {
+    let fill = if selected {
+        Palette::GOLD_BG_SELECTED
+    } else {
+        Palette::SURFACE_LOW
+    };
+    let stroke = if selected {
+        Stroke::new(1.5, Palette::GOLD_HIGHLIGHT)
+    } else {
+        Stroke::new(1.0, Palette::OUTLINE_SOFT)
+    };
+
+    let response = Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                // Custom crisp radio circle
+                let (radio_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                let center = radio_rect.center();
+                if selected {
+                    ui.painter().circle_filled(center, 7.5, Palette::PRIMARY);
+                    ui.painter().circle_filled(center, 3.0, Color32::WHITE);
+                } else {
+                    ui.painter().circle_stroke(
+                        center,
+                        7.0,
+                        Stroke::new(1.5, Palette::OUTLINE_VARIANT),
+                    );
+                }
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(
+                        RichText::new(title)
+                            .font(font_semibold(13.5))
+                            .color(Palette::TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(description)
+                            .font(font_regular(12.0))
+                            .color(Palette::TEXT_SECONDARY),
+                    );
+                });
+            });
+        })
+        .response;
+
+    response.interact(Sense::click())
+}
+
+/// Renders a left-rail navigation button with espresso active pill and subtle custom dot/bar indicator.
+pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
+    let desired = Vec2::new(ui.available_width(), 38.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let fill = if active {
+            Palette::PRIMARY
+        } else if response.hovered() {
+            Palette::SURFACE_CONTAINER
+        } else {
+            Color32::TRANSPARENT
+        };
+        let fg = if active {
+            Palette::ON_PRIMARY
+        } else {
+            Palette::TEXT_PRIMARY
+        };
+
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, CornerRadius::same(19), fill);
+        }
+
+        // Small geometric indicator mark on the left
+        let dot_center = Pos2::new(rect.left() + 18.0, rect.center().y);
+        if active {
+            ui.painter()
+                .circle_filled(dot_center, 3.5, Palette::GOLD_HIGHLIGHT);
+        } else {
+            ui.painter()
+                .circle_stroke(dot_center, 3.2, Stroke::new(1.2, Palette::TEXT_MUTED));
+        }
+
+        let text_pos = Pos2::new(rect.left() + 32.0, rect.center().y);
+        let nav_font = if active {
+            font_semibold(13.5)
+        } else {
+            font_regular(13.5)
+        };
+        ui.painter()
+            .text(text_pos, egui::Align2::LEFT_CENTER, label, nav_font, fg);
+    }
+
+    response
+}
+
+/// Draws the minimalist espresso+gold face-scan brand emblem inside a rounded square.
+pub fn brand_emblem(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(10), Palette::PRIMARY);
+    let c = rect.center();
+    let stroke = Stroke::new(1.5, Palette::GOLD_TINT);
+    p.circle_stroke(c, 9.0, stroke);
+    p.circle_filled(
+        Pos2::new(c.x - 3.2, c.y - 1.5),
+        1.3,
+        Palette::GOLD_HIGHLIGHT,
+    );
+    p.circle_filled(
+        Pos2::new(c.x + 3.2, c.y - 1.5),
+        1.3,
+        Palette::GOLD_HIGHLIGHT,
+    );
+    // Subtle corner brackets
+    let br = Rect::from_center_size(c, Vec2::splat(22.0));
+    let k = 4.0;
+    let bstroke = Stroke::new(1.3, Palette::GOLD_HIGHLIGHT);
+    p.line_segment([br.left_top(), Pos2::new(br.left() + k, br.top())], bstroke);
+    p.line_segment([br.left_top(), Pos2::new(br.left(), br.top() + k)], bstroke);
+    p.line_segment(
+        [br.right_top(), Pos2::new(br.right() - k, br.top())],
+        bstroke,
+    );
+    p.line_segment(
+        [br.right_top(), Pos2::new(br.right(), br.top() + k)],
+        bstroke,
+    );
+    p.line_segment(
+        [br.left_bottom(), Pos2::new(br.left() + k, br.bottom())],
+        bstroke,
+    );
+    p.line_segment(
+        [br.left_bottom(), Pos2::new(br.left(), br.bottom() - k)],
+        bstroke,
+    );
+    p.line_segment(
+        [br.right_bottom(), Pos2::new(br.right() - k, br.bottom())],
+        bstroke,
+    );
+    p.line_segment(
+        [br.right_bottom(), Pos2::new(br.right(), br.bottom() - k)],
+        bstroke,
+    );
+}
+
+/// Draws a subtle warm divider line across available width.
+pub fn soft_divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::ZERO,
+        Palette::OUTLINE_SOFT,
+        Stroke::NONE,
+        StrokeKind::Inside,
+    );
+}
+
+/// Draws a right-aligned row helper (`left` content on left, `right` content on right).
+pub fn split_row(ui: &mut Ui, add_left: impl FnOnce(&mut Ui), add_right: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        add_left(ui);
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), add_right);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_google_sans_woff2_assets_decompress_to_valid_ttf() {
+        for bytes in [GOOGLE_SANS_REGULAR_WOFF2, GOOGLE_SANS_SEMIBOLD_WOFF2] {
+            let ttf = wuff::decompress_woff2(bytes).expect("valid embedded WOFF2 font");
+            assert!(ttf.len() > 10_000, "decompressed font unexpectedly small");
+            let sig = &ttf[..4];
+            assert!(
+                sig == [0x00, 0x01, 0x00, 0x00] || sig == b"OTTO" || sig == b"true",
+                "unexpected SFNT header: {sig:?}"
+            );
+        }
+    }
+}

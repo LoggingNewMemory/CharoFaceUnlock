@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CharoFaceUnlock
+GenericName=Face Unlock Settings
+Comment=Manage Linux 2D RGB face unlock, liveness policies, and PAM services
+Exec=/usr/bin/faceunlock-gui
+Icon=preferences-desktop-user-password
+Terminal=false
+Categories=Settings;Security;System;
+Keywords=face;unlock;biometric;pam;liveness;

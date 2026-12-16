@@ -37,6 +37,11 @@ done
 
 install -Dm755 "${RELEASE_DIR}/faceunlockd" /usr/bin/faceunlockd
 install -Dm755 "${RELEASE_DIR}/faceunlock-ctl" /usr/bin/faceunlock-ctl
+if [[ -f "${RELEASE_DIR}/faceunlock-gui" ]]; then
+    install -Dm755 "${RELEASE_DIR}/faceunlock-gui" /usr/bin/faceunlock-gui
+    install -Dm644 "${ROOT_DIR}/packaging/charofaceunlock.desktop" /usr/share/applications/charofaceunlock.desktop
+fi
+install -Dm755 "${ROOT_DIR}/setup.sh" /usr/share/faceunlock/setup.sh
 
 # Install bundled ONNX Runtime shared library if present next to release binaries.
 if [[ -f "${RELEASE_DIR}/libonnxruntime.so" ]]; then
