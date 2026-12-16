@@ -262,7 +262,7 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
             _ => "EAR: --".to_string(),
         };
         let (fas_label, fas_ok) = match sample.liveness_real {
-            Some(real) => (format!("Real: {real:.2}"), real >= 0.85),
+            Some(real) => (format!("Real: {real:.2}"), real >= 0.90),
             None if sample.bbox.is_some() => ("Face Tracked".to_string(), true),
             None => ("Searching...".to_string(), false),
         };
@@ -322,7 +322,7 @@ fn render_performance_card(app: &CharoGuiApp, ui: &mut Ui) {
                             .color(Palette::PRIMARY_DARK),
                     );
                     ui.label(
-                        RichText::new("Threshold >= 0.60\nMobileFaceNet 512-d")
+                        RichText::new("Threshold >= 0.72 (3-frame)\nMobileFaceNet 512-d")
                             .font(font_regular(11.0))
                             .color(Palette::TEXT_MUTED),
                     );
@@ -566,7 +566,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             app.selected_policy == AuthPolicy::PassiveAndBlink,
             "Passive + Blink (Recommended)",
-            "Layered protection: MiniFASNet texture/context check plus live symmetrical blink. Blocks photos and handheld video replays.",
+            "MiniFASNet (>= 0.90) + 4-frame 3D parallax + live blink + 3-frame match consensus (>= 0.72).",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::PassiveAndBlink
@@ -580,7 +580,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             app.selected_policy == AuthPolicy::Blink,
             "Blink Only",
-            "Symmetrical eye-point EAR blink check via MediaPipe FaceMesh. Blocks static photos; more tolerant of heavy glasses glare.",
+            "Symmetrical eye-point EAR blink + 4-frame 3D parallax + 3-frame match consensus (>= 0.72).",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::Blink
@@ -594,7 +594,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             app.selected_policy == AuthPolicy::Passive,
             "No Blink (Hands-free)",
-            "Passive MiniFASNet dual-scale (2.7x + 4.0x) texture check only. Instant unlock without blinking.",
+            "MiniFASNet (>= 0.90) + 4-frame non-rigid 3D parallax + 3-frame consensus (~120 ms, no blink).",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::Passive

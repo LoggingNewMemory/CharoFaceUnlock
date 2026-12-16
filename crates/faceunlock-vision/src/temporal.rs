@@ -1,0 +1,423 @@
+// CharoFaceUnlock - Rust based Face Unlock for Linux
+// Copyright (C) 2026 Kana Wesley Yamada
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! Temporal anti-spoofing and multi-frame consensus verifiers:
+//!
+//! 1. [`NonRigidParallaxChecker`]: tracks YuNet's 5 facial landmarks over 4 consecutive
+//!    frames (~120 ms) to verify organic non-rigid 3D geometry variation (nose-to-eyes
+//!    horizontal ratio `d_L / d_R` and nose-to-eye-line vs nose-to-mouth vertical ratio)
+//!    and reject completely static tripod photos or flat 2D photos translating rigidly.
+//! 2. [`ConsensusTracker`]: requires `N` consecutive frames (default `3`, ~90 ms) to pass
+//!    both anti-spoofing and identity cosine similarity before unlocking, eliminating
+//!    single-frame false positives caused by momentary glare or lighting shifts.
+
+use std::collections::VecDeque;
+
+use faceunlock_core::{FaceDetection, Point2D};
+
+/// Configuration for the 4-frame non-rigid / 3D parallax check.
+#[derive(Debug, Clone, Copy)]
+pub struct ParallaxConfig {
+    /// Number of consecutive frames evaluated in the sliding window (default `4`, ~120 ms).
+    pub window_frames: usize,
+    /// Minimum combined ratio span (`delta_r_h + delta_r_v`) required to rule out a completely
+    /// frozen / static image on a tripod (default `0.002`).
+    pub min_micro_change: f32,
+    /// Normalized global face center translation (in units of inter-ocular distance) above which
+    /// a real 3D head exhibits perspective foreshortening (default `0.06`).
+    pub global_shift_threshold: f32,
+    /// If global face translation exceeds `global_shift_threshold`, internal ratio span must be at
+    /// least this value; otherwise the face is moving as a rigid 2D plane (default `0.010`).
+    pub min_ratio_span_under_motion: f32,
+}
+
+impl Default for ParallaxConfig {
+    fn default() -> Self {
+        Self {
+            window_frames: 4,
+            min_micro_change: 0.002,
+            global_shift_threshold: 0.06,
+            min_ratio_span_under_motion: 0.010,
+        }
+    }
+}
+
+/// Verdict emitted by [`NonRigidParallaxChecker`] after inspecting the latest detection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParallaxVerdict {
+    /// Still accumulating the initial consecutive window (`collected < required`).
+    Buffering { collected: usize, required: usize },
+    /// Suspect static or rigid 2D planar photo: either zero micro-variation at all or global
+    /// translation occurred with completely rigid internal landmark ratios.
+    RigidStatic {
+        internal_span: f32,
+        global_shift: f32,
+    },
+    /// Organic non-rigid / 3D micro-variation observed across the frame window.
+    NonRigidLive {
+        internal_span: f32,
+        global_shift: f32,
+    },
+}
+
+impl ParallaxVerdict {
+    #[inline]
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::NonRigidLive { .. })
+    }
+
+    #[inline]
+    pub fn is_rigid_static(self) -> bool {
+        matches!(self, Self::RigidStatic { .. })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LandmarkRatios {
+    /// Horizontal ratio: `dist(nose, left_eye) / dist(nose, right_eye)`.
+    horizontal: f32,
+    /// Vertical ratio: `dist(nose, eye_midpoint) / dist(nose, mouth_midpoint)`.
+    vertical: f32,
+    /// Resolution-invariant face center `(cx / iod, cy / iod)`.
+    norm_center: (f32, f32),
+}
+
+/// Stateful 4-frame non-rigid / 3D parallax checker using YuNet's 5 landmarks.
+#[derive(Debug, Clone)]
+pub struct NonRigidParallaxChecker {
+    config: ParallaxConfig,
+    window: VecDeque<LandmarkRatios>,
+}
+
+impl NonRigidParallaxChecker {
+    pub fn new(config: ParallaxConfig) -> Self {
+        let cap = config.window_frames.max(2);
+        Self {
+            config: ParallaxConfig {
+                window_frames: cap,
+                ..config
+            },
+            window: VecDeque::with_capacity(cap),
+        }
+    }
+
+    /// Clears the sliding window (e.g., when face tracking is lost).
+    pub fn reset(&mut self) {
+        self.window.clear();
+    }
+
+    /// Pushes a new YuNet [`FaceDetection`] and evaluates non-rigid 3D variation across the window.
+    pub fn update(&mut self, detection: &FaceDetection) -> ParallaxVerdict {
+        let Some(sample) = extract_ratios(detection) else {
+            self.reset();
+            return ParallaxVerdict::Buffering {
+                collected: 0,
+                required: self.config.window_frames,
+            };
+        };
+
+        if self.window.len() >= self.config.window_frames {
+            self.window.pop_front();
+        }
+        self.window.push_back(sample);
+
+        if self.window.len() < self.config.window_frames {
+            return ParallaxVerdict::Buffering {
+                collected: self.window.len(),
+                required: self.config.window_frames,
+            };
+        }
+
+        let (mut min_h, mut max_h) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_v, mut max_v) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+
+        for s in &self.window {
+            min_h = min_h.min(s.horizontal);
+            max_h = max_h.max(s.horizontal);
+            min_v = min_v.min(s.vertical);
+            max_v = max_v.max(s.vertical);
+            min_x = min_x.min(s.norm_center.0);
+            max_x = max_x.max(s.norm_center.0);
+            min_y = min_y.min(s.norm_center.1);
+            max_y = max_y.max(s.norm_center.1);
+        }
+
+        let internal_span = (max_h - min_h) + (max_v - min_v);
+        let global_shift = (max_x - min_x).hypot(max_y - min_y);
+
+        // Reject if either:
+        // 1. Completely frozen (zero micro-change across all 4 frames — tripod/static display), OR
+        // 2. Significant global 2D translation while internal nose-eye/mouth geometry stayed rigid.
+        let frozen = internal_span < self.config.min_micro_change;
+        let rigid_translation = global_shift >= self.config.global_shift_threshold
+            && internal_span < self.config.min_ratio_span_under_motion;
+
+        if frozen || rigid_translation {
+            ParallaxVerdict::RigidStatic {
+                internal_span,
+                global_shift,
+            }
+        } else {
+            ParallaxVerdict::NonRigidLive {
+                internal_span,
+                global_shift,
+            }
+        }
+    }
+}
+
+fn extract_ratios(det: &FaceDetection) -> Option<LandmarkRatios> {
+    let lm = &det.landmarks;
+    let iod = dist(lm.left_eye, lm.right_eye);
+    if !iod.is_finite() || iod < 4.0 {
+        return None;
+    }
+
+    let d_left = dist(lm.nose, lm.left_eye);
+    let d_right = dist(lm.nose, lm.right_eye);
+    if d_right < 1e-3 {
+        return None;
+    }
+    let horizontal = d_left / d_right;
+
+    let eye_mid = midpoint(lm.left_eye, lm.right_eye);
+    let mouth_mid = midpoint(lm.left_mouth, lm.right_mouth);
+    let d_eye_line = dist(lm.nose, eye_mid);
+    let d_mouth_line = dist(lm.nose, mouth_mid);
+    if d_mouth_line < 1e-3 {
+        return None;
+    }
+    let vertical = d_eye_line / d_mouth_line;
+
+    if !horizontal.is_finite() || !vertical.is_finite() {
+        return None;
+    }
+
+    let cx = det.bbox.x + det.bbox.width * 0.5;
+    let cy = det.bbox.y + det.bbox.height * 0.5;
+
+    Some(LandmarkRatios {
+        horizontal,
+        vertical,
+        norm_center: (cx / iod, cy / iod),
+    })
+}
+
+#[inline]
+fn dist(a: Point2D, b: Point2D) -> f32 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+#[inline]
+fn midpoint(a: Point2D, b: Point2D) -> Point2D {
+    Point2D::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+}
+
+/// Multi-frame consecutive consensus state returned by [`ConsensusTracker`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ConsensusStatus {
+    /// Frame passed, still building consecutive consensus (`streak < required`).
+    Pending {
+        streak: usize,
+        required: usize,
+        similarity: f32,
+    },
+    /// Required consecutive frames all passed; authentication confirmed.
+    Confirmed {
+        frames: usize,
+        best_similarity: f32,
+        mean_similarity: f32,
+    },
+}
+
+/// Enforces `N` consecutive passing frames (default `3`, ~90 ms) before confirming authentication,
+/// eliminating single-frame false positives from momentary glare or lighting artifacts.
+#[derive(Debug, Clone)]
+pub struct ConsensusTracker {
+    required_frames: usize,
+    streak: usize,
+    sim_sum: f32,
+    best_sim: f32,
+}
+
+impl ConsensusTracker {
+    pub fn new(required_frames: usize) -> Self {
+        Self {
+            required_frames: required_frames.max(1),
+            streak: 0,
+            sim_sum: 0.0,
+            best_sim: 0.0,
+        }
+    }
+
+    /// Resets the consecutive streak on any failed frame, lost face, spoof, or identity mismatch.
+    pub fn reset(&mut self) {
+        self.streak = 0;
+        self.sim_sum = 0.0;
+        self.best_sim = 0.0;
+    }
+
+    #[inline]
+    pub fn required_frames(&self) -> usize {
+        self.required_frames
+    }
+
+    /// Records a frame that passed both liveness and identity match with `similarity`.
+    pub fn record_pass(&mut self, similarity: f32) -> ConsensusStatus {
+        self.streak += 1;
+        self.sim_sum += similarity;
+        self.best_sim = self.best_sim.max(similarity);
+
+        if self.streak >= self.required_frames {
+            ConsensusStatus::Confirmed {
+                frames: self.streak,
+                best_similarity: self.best_sim,
+                mean_similarity: self.sim_sum / self.streak as f32,
+            }
+        } else {
+            ConsensusStatus::Pending {
+                streak: self.streak,
+                required: self.required_frames,
+                similarity,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use faceunlock_core::{BoundingBox, FaceLandmarks5};
+
+    use super::*;
+
+    fn det_with_shift_and_nose(dx: f32, dy: f32, nose_dx: f32, nose_dy: f32) -> FaceDetection {
+        FaceDetection {
+            bbox: BoundingBox::new(100.0 + dx, 100.0 + dy, 120.0, 150.0),
+            score: 0.99,
+            landmarks: FaceLandmarks5 {
+                left_eye: Point2D::new(135.0 + dx, 145.0 + dy),
+                right_eye: Point2D::new(185.0 + dx, 145.0 + dy),
+                nose: Point2D::new(160.0 + dx + nose_dx, 175.0 + dy + nose_dy),
+                left_mouth: Point2D::new(140.0 + dx, 210.0 + dy),
+                right_mouth: Point2D::new(180.0 + dx, 210.0 + dy),
+            },
+        }
+    }
+
+    #[test]
+    fn rejects_completely_frozen_tripod_photo() {
+        let mut checker = NonRigidParallaxChecker::new(ParallaxConfig::default());
+        let static_det = det_with_shift_and_nose(0.0, 0.0, 0.0, 0.0);
+        for i in 1..=3 {
+            assert_eq!(
+                checker.update(&static_det),
+                ParallaxVerdict::Buffering {
+                    collected: i,
+                    required: 4
+                }
+            );
+        }
+        assert!(checker.update(&static_det).is_rigid_static());
+    }
+
+    #[test]
+    fn rejects_rigid_translating_2d_photo() {
+        let mut checker = NonRigidParallaxChecker::new(ParallaxConfig::default());
+        // Photo moves 12px horizontally across 4 frames (global_shift = 0.24 IOD),
+        // but nose-eye and nose-mouth internal geometry is completely rigid.
+        let mut last = ParallaxVerdict::Buffering {
+            collected: 0,
+            required: 4,
+        };
+        for step in 0..4 {
+            let det = det_with_shift_and_nose(step as f32 * 4.0, 0.0, 0.0, 0.0);
+            last = checker.update(&det);
+        }
+        assert!(
+            last.is_rigid_static(),
+            "expected rigid static, got {last:?}"
+        );
+    }
+
+    #[test]
+    fn accepts_live_face_with_natural_3d_parallax_micro_variation() {
+        let mut checker = NonRigidParallaxChecker::new(ParallaxConfig::default());
+        // Slight head micro-yaw/pitch shifts nose relative to eyes/mouth by ~1-2px.
+        let offsets = [(0.0, 0.0), (0.6, 0.2), (1.3, 0.4), (0.8, -0.3)];
+        let mut last = ParallaxVerdict::Buffering {
+            collected: 0,
+            required: 4,
+        };
+        for (i, (nx, ny)) in offsets.into_iter().enumerate() {
+            let det = det_with_shift_and_nose(i as f32 * 1.5, 0.0, nx, ny);
+            last = checker.update(&det);
+        }
+        assert!(last.is_live(), "expected non-rigid live, got {last:?}");
+    }
+
+    #[test]
+    fn consensus_requires_three_consecutive_frames_and_resets_on_failure() {
+        let mut tracker = ConsensusTracker::new(3);
+        assert!(matches!(
+            tracker.record_pass(0.80),
+            ConsensusStatus::Pending {
+                streak: 1,
+                required: 3,
+                ..
+            }
+        ));
+        assert!(matches!(
+            tracker.record_pass(0.82),
+            ConsensusStatus::Pending {
+                streak: 2,
+                required: 3,
+                ..
+            }
+        ));
+        // A single failed frame resets the streak completely.
+        tracker.reset();
+        assert!(matches!(
+            tracker.record_pass(0.85),
+            ConsensusStatus::Pending {
+                streak: 1,
+                required: 3,
+                ..
+            }
+        ));
+        assert!(matches!(
+            tracker.record_pass(0.88),
+            ConsensusStatus::Pending {
+                streak: 2,
+                required: 3,
+                ..
+            }
+        ));
+        match tracker.record_pass(0.87) {
+            ConsensusStatus::Confirmed {
+                frames,
+                best_similarity,
+                mean_similarity,
+            } => {
+                assert_eq!(frames, 3);
+                assert!((best_similarity - 0.88).abs() < 1e-6);
+                assert!((mean_similarity - (0.85 + 0.88 + 0.87) / 3.0).abs() < 1e-5);
+            }
+            other => panic!("expected Confirmed on 3rd consecutive frame, got {other:?}"),
+        }
+    }
+}

@@ -130,8 +130,8 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = PolicyArg::PassiveAndBlink)]
         policy: PolicyArg,
 
-        /// Minimum cosine similarity threshold for a match (default: 0.60).
-        #[arg(long, default_value_t = 0.60)]
+        /// Minimum cosine similarity threshold for a match (default: 0.72).
+        #[arg(long, default_value_t = 0.72)]
         threshold: f32,
 
         /// Authentication timeout in milliseconds (default: 5000).

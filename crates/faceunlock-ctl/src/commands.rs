@@ -420,6 +420,27 @@ fn handle_verify_outcome(outcome: &FrameAuthOutcome, elapsed: Duration) -> bool 
             ));
             false
         }
+        FrameAuthOutcome::RigidStaticRejected {
+            internal_span,
+            global_shift,
+            ..
+        } => {
+            print_status(&format!(
+                "Static/rigid photo suspected (3D span={internal_span:.4}, shift={global_shift:.3})"
+            ));
+            false
+        }
+        FrameAuthOutcome::AwaitingConsensus {
+            streak,
+            required,
+            similarity,
+            ..
+        } => {
+            print_status(&format!(
+                "Confirming match ({streak}/{required}, sim={similarity:.3})..."
+            ));
+            false
+        }
         FrameAuthOutcome::AwaitingBlink { blink, .. } => {
             print_status(&format!(
                 "Blink to unlock (EAR L={:.2}/{:.2} R={:.2}/{:.2} {:?})",

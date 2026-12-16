@@ -22,9 +22,10 @@ use faceunlock_core::{
     Appearance, AuthFailureReason, AuthPolicy, AuthRequest, IpcResponse, ProfileStore,
 };
 use faceunlock_vision::{
-    BlinkConfig, BlinkVerifier, CameraConfig, FaceDetector, FaceEmbedder, FaceMeshConfig,
-    FaceMeshDetector, FrameSource, InferenceConfig, LandmarkDetector, LivenessDetector,
-    LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder, V4lCamera,
+    BlinkConfig, BlinkVerifier, CameraConfig, ConsensusStatus, ConsensusTracker, FaceDetector,
+    FaceEmbedder, FaceMeshConfig, FaceMeshDetector, FrameSource, InferenceConfig, LandmarkDetector,
+    LivenessDetector, LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig,
+    MobileFaceNetEmbedder, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict, V4lCamera,
     VisionError, YuNetConfig, YuNetDetector,
 };
 use tracing::{debug, info, warn};
@@ -56,6 +57,8 @@ pub struct VisionAuthConfig {
     pub policy: LivenessPolicy,
     pub match_threshold: f32,
     pub liveness_threshold: f32,
+    pub consensus_frames: usize,
+    pub parallax_frames: usize,
     pub min_luminance: f32,
 }
 
@@ -189,6 +192,11 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             BlinkConfig::default()
         };
         let mut blink = BlinkVerifier::new(blink_cfg);
+        let mut parallax = NonRigidParallaxChecker::new(ParallaxConfig {
+            window_frames: self.config.parallax_frames.max(2),
+            ..ParallaxConfig::default()
+        });
+        let mut consensus = ConsensusTracker::new(self.config.consensus_frames);
 
         // Lock preloaded models (serializing camera & ONNX access cleanly across concurrent PAM calls).
         let mut models = match self.models.lock() {
@@ -244,6 +252,8 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 Ok(Some(det)) => det,
                 Ok(None) => {
                     blink.reset();
+                    parallax.reset();
+                    consensus.reset();
                     continue;
                 }
                 Err(err) => {
@@ -253,7 +263,25 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 }
             };
 
-            // Stage 1: Optional passive anti-spoofing first.
+            // Stage 0: 4-frame non-rigid / 3D parallax check using YuNet's 5 landmarks (~120 ms).
+            let parallax_verdict = parallax.update(&detection);
+            if let ParallaxVerdict::RigidStatic {
+                internal_span,
+                global_shift,
+            } = parallax_verdict
+            {
+                debug!(
+                    user = username,
+                    internal_span,
+                    global_shift,
+                    "Non-rigid 3D parallax check rejected rigid/static face"
+                );
+                saw_spoof = true;
+                consensus.reset();
+                continue;
+            }
+
+            // Stage 1: Optional passive anti-spoofing first (MiniFASNet >= 0.90).
             if matches!(
                 active_policy,
                 LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
@@ -268,6 +296,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                         );
                         saw_spoof = true;
                         blink.reset();
+                        consensus.reset();
                         continue;
                     }
                     Ok(_) => {}
@@ -295,11 +324,12 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 };
                 let obs = blink.update_from_landmarks(&mesh, Instant::now());
                 if !obs.state.is_verified() {
+                    consensus.reset();
                     continue;
                 }
             }
 
-            // Stage 3: Align 112x112 + MobileFaceNet identity comparison.
+            // Stage 3: Align 112x112 + MobileFaceNet identity comparison + 3-frame consecutive consensus.
             let aligned = match frame.align_face_112(&detection) {
                 Ok(a) => a,
                 Err(err) => {
@@ -319,23 +349,49 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
 
             match live_emb.best_match_score(&enrolled) {
                 Ok(Some(sim)) if sim >= self.config.match_threshold => {
-                    let elapsed_ms = started.elapsed().as_millis() as u64;
-                    info!(
-                        user = username,
-                        policy = ?active_policy,
-                        similarity = sim,
-                        elapsed_ms,
-                        "Face authentication succeeded"
-                    );
-                    return IpcResponse::AuthSuccess {
-                        username: username.to_owned(),
-                        similarity: sim,
-                        elapsed_ms,
-                    };
+                    match consensus.record_pass(sim) {
+                        ConsensusStatus::Confirmed {
+                            frames,
+                            best_similarity,
+                            ..
+                        } if parallax_verdict.is_live() => {
+                            let elapsed_ms = started.elapsed().as_millis() as u64;
+                            info!(
+                                user = username,
+                                policy = ?active_policy,
+                                similarity = best_similarity,
+                                consensus_frames = frames,
+                                elapsed_ms,
+                                "Face authentication succeeded"
+                            );
+                            return IpcResponse::AuthSuccess {
+                                username: username.to_owned(),
+                                similarity: best_similarity,
+                                elapsed_ms,
+                            };
+                        }
+                        ConsensusStatus::Confirmed { frames, .. } => {
+                            debug!(
+                                user = username,
+                                consensus_frames = frames,
+                                parallax = ?parallax_verdict,
+                                "Consensus reached; waiting for 4-frame non-rigid parallax window"
+                            );
+                        }
+                        ConsensusStatus::Pending {
+                            streak, required, ..
+                        } => {
+                            debug!(
+                                user = username,
+                                streak, required, sim, "Building consecutive multi-frame consensus"
+                            );
+                        }
+                    }
                 }
                 Ok(best) => {
                     debug!(user = username, best_sim = ?best, "Face did not match enrolled profile");
-                    // Reset blink if face didn't match so another person must blink fresh.
+                    // Reset consensus and blink if face didn't match so another person must verify fresh.
+                    consensus.reset();
                     blink.reset();
                 }
                 Err(err) => {

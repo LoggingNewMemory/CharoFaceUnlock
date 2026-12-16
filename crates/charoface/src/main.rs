@@ -51,6 +51,8 @@ async fn main() -> ExitCode {
         policy: cli.policy.into(),
         match_threshold: cli.match_threshold,
         liveness_threshold: cli.liveness_threshold,
+        consensus_frames: cli.consensus_frames,
+        parallax_frames: cli.parallax_frames,
         min_luminance: cli.min_luminance,
     };
 

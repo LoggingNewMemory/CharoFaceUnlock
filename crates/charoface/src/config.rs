@@ -64,13 +64,21 @@ pub struct DaemonCli {
     #[arg(long, value_enum, default_value_t = PolicyArg::PassiveAndBlink)]
     pub policy: PolicyArg,
 
-    /// Minimum cosine similarity threshold for authentication match (default: 0.60).
-    #[arg(long, default_value_t = 0.60)]
+    /// Minimum cosine similarity threshold for authentication match (default: 0.72).
+    #[arg(long, default_value_t = 0.72)]
     pub match_threshold: f32,
 
-    /// Minimum MiniFASNet ensemble `Real` probability when passive liveness is active (default: 0.85).
-    #[arg(long, default_value_t = 0.85)]
+    /// Minimum MiniFASNet ensemble `Real` probability when passive liveness is active (default: 0.90).
+    #[arg(long, default_value_t = 0.90)]
     pub liveness_threshold: f32,
+
+    /// Consecutive passing frames required before unlocking (~90 ms at 30 fps, default: 3).
+    #[arg(long, default_value_t = 3)]
+    pub consensus_frames: usize,
+
+    /// Consecutive frames evaluated by the YuNet 5-landmark non-rigid 3D parallax check (~120 ms, default: 4).
+    #[arg(long, default_value_t = 4)]
+    pub parallax_frames: usize,
 
     /// Minimum average BT.601 frame luminance before aborting early as low light (default: 40.0).
     #[arg(long, default_value_t = 40.0)]

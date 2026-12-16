@@ -21,6 +21,9 @@ use faceunlock_core::{Embedding, FaceDetection};
 use crate::blink::{BlinkConfig, BlinkObservation, BlinkVerifier};
 use crate::error::VisionError;
 use crate::frame::Frame;
+use crate::temporal::{
+    ConsensusStatus, ConsensusTracker, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict,
+};
 use crate::traits::{
     FaceDetector, FaceEmbedder, FrameSource, LandmarkDetector, LivenessDetector, LivenessScore,
 };
@@ -28,12 +31,12 @@ use crate::traits::{
 /// Anti-spoofing policy selected for authentication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LivenessPolicy {
-    /// Passive MiniFASNet texture/context check only (hands-free convenience mode).
+    /// Passive MiniFASNet + 4-frame non-rigid 3D parallax + 3-frame consensus (hands-free).
     #[default]
     Passive,
-    /// Optional active blink check only (`Open -> Closed (>=2 frames) -> Open`; blocks static photos).
+    /// Active eye-point blink check + 4-frame non-rigid parallax + 3-frame consensus.
     Blink,
-    /// Requires both passive MiniFASNet liveness and an active blink.
+    /// Layered protection: MiniFASNet + active blink + 4-frame non-rigid parallax + 3-frame consensus.
     PassiveAndBlink,
 }
 
@@ -42,10 +45,16 @@ pub enum LivenessPolicy {
 pub struct AuthPipelineConfig {
     /// Minimum BT.601 frame luminance `Y` before flagging low light (default `40.0`).
     pub min_luminance: f32,
-    /// Minimum MiniFASNet ensemble `Real` probability required before identity matching (default `0.85`).
+    /// Minimum MiniFASNet ensemble `Real` probability required before identity matching (default `0.90`).
     pub liveness_threshold: f32,
-    /// Minimum cosine similarity against enrolled embeddings required for match (default `0.60`).
+    /// Minimum cosine similarity against enrolled embeddings required for match (default `0.72`).
     pub match_threshold: f32,
+    /// Consecutive passing frames required before unlocking (default `3`, ~90 ms).
+    pub consensus_frames: usize,
+    /// Enable the 4-frame YuNet 5-landmark non-rigid / 3D parallax check (~120 ms, default `true`).
+    pub enable_parallax_check: bool,
+    /// Configuration for the 4-frame non-rigid / 3D parallax verifier.
+    pub parallax: ParallaxConfig,
     /// Anti-spoofing policy (`Passive`, `Blink`, or `PassiveAndBlink`).
     pub liveness_policy: LivenessPolicy,
     /// EAR thresholds and timeout window used when optional blink verification is enabled.
@@ -56,8 +65,11 @@ impl Default for AuthPipelineConfig {
     fn default() -> Self {
         Self {
             min_luminance: 40.0,
-            liveness_threshold: 0.85,
-            match_threshold: 0.60,
+            liveness_threshold: 0.90,
+            match_threshold: 0.72,
+            consensus_frames: 3,
+            enable_parallax_check: true,
+            parallax: ParallaxConfig::default(),
             liveness_policy: LivenessPolicy::Passive,
             blink: BlinkConfig::default(),
         }
@@ -76,11 +88,26 @@ pub enum FrameAuthOutcome {
         detection: FaceDetection,
         liveness: LivenessScore,
     },
+    /// Rejected by the 4-frame non-rigid / 3D parallax check (static or rigid planar photo).
+    RigidStaticRejected {
+        detection: FaceDetection,
+        internal_span: f32,
+        global_shift: f32,
+    },
     /// Active blink liveness is enabled and awaiting a symmetrical multi-frame blink.
     AwaitingBlink {
         detection: FaceDetection,
         liveness: Option<LivenessScore>,
         blink: BlinkObservation,
+    },
+    /// Frame passed liveness and cosine similarity; waiting for multi-frame consensus / 4-frame parallax.
+    AwaitingConsensus {
+        detection: FaceDetection,
+        liveness: Option<LivenessScore>,
+        streak: usize,
+        required: usize,
+        similarity: f32,
+        parallax: ParallaxVerdict,
     },
     /// Liveness passed, but no enrolled embedding met `match_threshold`.
     IdentityRejected {
@@ -88,7 +115,7 @@ pub enum FrameAuthOutcome {
         liveness: Option<LivenessScore>,
         best_similarity: Option<f32>,
     },
-    /// Both liveness and identity similarity passed their thresholds.
+    /// Liveness, non-rigid 3D parallax, and 3-frame consecutive identity consensus all passed.
     Authenticated {
         detection: FaceDetection,
         liveness: Option<LivenessScore>,
@@ -103,12 +130,15 @@ impl FrameAuthOutcome {
     }
 }
 
-/// Composable single-frame passive authentication pipeline enforcing **Anti-Spoofing First**:
-/// `Luminance check -> Face detection -> Passive Liveness -> 112x112 Alignment -> Identity match`.
+/// Composable passive authentication pipeline enforcing **Anti-Spoofing First**,
+/// **4-Frame Non-Rigid 3D Parallax**, and **3-Frame Consecutive Consensus**:
+/// `Luminance -> YuNet 5-Landmark Detection -> 4-Frame Parallax -> MiniFASNet (>=0.90) -> 112x112 Alignment -> MobileFaceNet (>=0.72 x 3 frames)`.
 pub struct AuthPipeline<D, L, E> {
     detector: D,
     liveness: L,
     embedder: E,
+    parallax: NonRigidParallaxChecker,
+    consensus: ConsensusTracker,
     config: AuthPipelineConfig,
 }
 
@@ -123,8 +153,16 @@ where
             detector,
             liveness,
             embedder,
+            parallax: NonRigidParallaxChecker::new(config.parallax),
+            consensus: ConsensusTracker::new(config.consensus_frames),
             config,
         }
+    }
+
+    /// Resets multi-frame parallax and consensus buffers between authentication attempts.
+    pub fn reset(&mut self) {
+        self.parallax.reset();
+        self.consensus.reset();
     }
 
     /// Evaluates a single RGB [`Frame`] against a user's enrolled embeddings.
@@ -135,27 +173,55 @@ where
     ) -> Result<FrameAuthOutcome, VisionError> {
         let luminance = frame.mean_luminance();
         if luminance < self.config.min_luminance {
+            self.consensus.reset();
             return Ok(FrameAuthOutcome::LowLight { luminance });
         }
 
         let Some(detection) = self.detector.detect_largest(frame)? else {
+            self.reset();
             return Ok(FrameAuthOutcome::NoFace);
+        };
+
+        // 4-frame non-rigid / 3D parallax check (blocks frozen or rigidly translating photos).
+        let parallax_verdict = if self.config.enable_parallax_check {
+            let verdict = self.parallax.update(&detection);
+            if let ParallaxVerdict::RigidStatic {
+                internal_span,
+                global_shift,
+            } = verdict
+            {
+                self.consensus.reset();
+                return Ok(FrameAuthOutcome::RigidStaticRejected {
+                    detection,
+                    internal_span,
+                    global_shift,
+                });
+            }
+            verdict
+        } else {
+            ParallaxVerdict::NonRigidLive {
+                internal_span: 0.0,
+                global_shift: 0.0,
+            }
         };
 
         // Anti-Spoofing First: reject photo/screen replays before identity feature extraction.
         let liveness = self.liveness.assess(frame, &detection.bbox)?;
         if !liveness.is_live(self.config.liveness_threshold) {
+            self.consensus.reset();
             return Ok(FrameAuthOutcome::SpoofRejected {
                 detection,
                 liveness,
             });
         }
 
-        match_aligned_identity(
+        match_with_consensus(
             &mut self.embedder,
+            &mut self.consensus,
             frame,
             detection,
             Some(liveness),
+            parallax_verdict,
             enrolled,
             self.config.match_threshold,
         )
@@ -172,14 +238,16 @@ where
     }
 }
 
-/// Stateful authentication pipeline supporting optional active blink verification
-/// (`Blink` or `PassiveAndBlink`), ensuring identity extraction only runs after liveness passes.
+/// Stateful authentication pipeline supporting active blink verification (`Blink` or
+/// `PassiveAndBlink`), 4-frame non-rigid 3D parallax, and 3-frame consecutive consensus.
 pub struct BlinkAuthPipeline<D, M, E, L> {
     detector: D,
     landmarks: M,
     embedder: E,
     passive: Option<L>,
     blink: BlinkVerifier,
+    parallax: NonRigidParallaxChecker,
+    consensus: ConsensusTracker,
     config: AuthPipelineConfig,
 }
 
@@ -208,13 +276,17 @@ where
             embedder,
             passive,
             blink,
+            parallax: NonRigidParallaxChecker::new(config.parallax),
+            consensus: ConsensusTracker::new(config.consensus_frames),
             config,
         }
     }
 
-    /// Resets the blink state machine between authentication attempts.
+    /// Resets blink, parallax, and consensus state machines between authentication attempts.
     pub fn reset(&mut self) {
         self.blink.reset();
+        self.parallax.reset();
+        self.consensus.reset();
     }
 
     /// Evaluates one frame at timestamp `now` against `enrolled`.
@@ -226,12 +298,35 @@ where
     ) -> Result<FrameAuthOutcome, VisionError> {
         let luminance = frame.mean_luminance();
         if luminance < self.config.min_luminance {
+            self.consensus.reset();
             return Ok(FrameAuthOutcome::LowLight { luminance });
         }
 
         let Some(detection) = self.detector.detect_largest(frame)? else {
             self.reset();
             return Ok(FrameAuthOutcome::NoFace);
+        };
+
+        let parallax_verdict = if self.config.enable_parallax_check {
+            let verdict = self.parallax.update(&detection);
+            if let ParallaxVerdict::RigidStatic {
+                internal_span,
+                global_shift,
+            } = verdict
+            {
+                self.consensus.reset();
+                return Ok(FrameAuthOutcome::RigidStaticRejected {
+                    detection,
+                    internal_span,
+                    global_shift,
+                });
+            }
+            verdict
+        } else {
+            ParallaxVerdict::NonRigidLive {
+                internal_span: 0.0,
+                global_shift: 0.0,
+            }
         };
 
         let mut passive_score = None;
@@ -258,6 +353,7 @@ where
             let lm = self.landmarks.detect_landmarks(frame, &detection)?;
             let blink = self.blink.update_from_landmarks(&lm, now);
             if !blink.state.is_verified() {
+                self.consensus.reset();
                 return Ok(FrameAuthOutcome::AwaitingBlink {
                     detection,
                     liveness: passive_score,
@@ -266,11 +362,13 @@ where
             }
         }
 
-        match_aligned_identity(
+        match_with_consensus(
             &mut self.embedder,
+            &mut self.consensus,
             frame,
             detection,
             passive_score,
+            parallax_verdict,
             enrolled,
             self.config.match_threshold,
         )
@@ -287,11 +385,14 @@ where
     }
 }
 
-fn match_aligned_identity<E: FaceEmbedder>(
+#[allow(clippy::too_many_arguments)]
+fn match_with_consensus<E: FaceEmbedder>(
     embedder: &mut E,
+    consensus: &mut ConsensusTracker,
     frame: &Frame,
     detection: FaceDetection,
     liveness: Option<LivenessScore>,
+    parallax: ParallaxVerdict,
     enrolled: &[Embedding],
     match_threshold: f32,
 ) -> Result<FrameAuthOutcome, VisionError> {
@@ -302,13 +403,43 @@ fn match_aligned_identity<E: FaceEmbedder>(
     if let Some(sim) = best_similarity
         && sim >= match_threshold
     {
-        return Ok(FrameAuthOutcome::Authenticated {
-            detection,
-            liveness,
-            best_similarity: sim,
-        });
+        match consensus.record_pass(sim) {
+            ConsensusStatus::Confirmed {
+                best_similarity: peak_sim,
+                ..
+            } if parallax.is_live() => {
+                return Ok(FrameAuthOutcome::Authenticated {
+                    detection,
+                    liveness,
+                    best_similarity: peak_sim,
+                });
+            }
+            ConsensusStatus::Confirmed { frames, .. } => {
+                return Ok(FrameAuthOutcome::AwaitingConsensus {
+                    detection,
+                    liveness,
+                    streak: frames,
+                    required: consensus.required_frames(),
+                    similarity: sim,
+                    parallax,
+                });
+            }
+            ConsensusStatus::Pending {
+                streak, required, ..
+            } => {
+                return Ok(FrameAuthOutcome::AwaitingConsensus {
+                    detection,
+                    liveness,
+                    streak,
+                    required,
+                    similarity: sim,
+                    parallax,
+                });
+            }
+        }
     }
 
+    consensus.reset();
     Ok(FrameAuthOutcome::IdentityRejected {
         detection,
         liveness,
@@ -326,11 +457,51 @@ mod tests {
         ARCFACE_REF_112, BoundingBox, FACEMESH_LANDMARK_COUNT, FaceLandmarks5, FaceMesh468,
     };
 
-    struct StubDetector(Option<FaceDetection>);
+    struct SequenceDetector {
+        detections: Vec<FaceDetection>,
+        idx: usize,
+    }
 
-    impl FaceDetector for StubDetector {
+    impl SequenceDetector {
+        fn static_face(det: FaceDetection) -> Self {
+            Self {
+                detections: vec![det],
+                idx: 0,
+            }
+        }
+
+        fn live_micro_motion() -> Self {
+            let offsets = [
+                (0.0, 0.0),
+                (0.7, 0.3),
+                (1.4, 0.5),
+                (0.9, -0.3),
+                (0.3, 0.2),
+                (1.1, 0.4),
+                (0.6, -0.2),
+            ];
+            let detections = offsets
+                .into_iter()
+                .map(|(nx, ny)| {
+                    let mut pts = ARCFACE_REF_112;
+                    pts[2][0] += nx;
+                    pts[2][1] += ny;
+                    FaceDetection {
+                        bbox: BoundingBox::new(50.0, 50.0, 120.0, 120.0),
+                        landmarks: FaceLandmarks5::from_array(pts),
+                        score: 0.96,
+                    }
+                })
+                .collect();
+            Self { detections, idx: 0 }
+        }
+    }
+
+    impl FaceDetector for SequenceDetector {
         fn detect(&mut self, _frame: &Frame) -> Result<Vec<FaceDetection>, VisionError> {
-            Ok(self.0.into_iter().collect())
+            let det = self.detections[self.idx.min(self.detections.len() - 1)];
+            self.idx += 1;
+            Ok(vec![det])
         }
     }
 
@@ -414,7 +585,7 @@ mod tests {
         let frame = Frame::from_rgb(320, 240, vec![160u8; 320 * 240 * 3]).unwrap();
         let enrolled = vec![Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap()];
 
-        let detector = StubDetector(Some(sample_face()));
+        let detector = SequenceDetector::live_micro_motion();
         let liveness = StubLiveness(LivenessScore::from_probabilities(0.70, 0.20, 0.10).unwrap());
         let embedder = CountingEmbedder {
             embedding: Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap(),
@@ -433,11 +604,39 @@ mod tests {
     }
 
     #[test]
-    fn live_matching_face_authenticates() {
+    fn frozen_static_photo_is_rejected_on_fourth_frame_even_with_high_liveness() {
         let frame = Frame::from_rgb(320, 240, vec![160u8; 320 * 240 * 3]).unwrap();
         let enrolled = vec![Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap()];
 
-        let detector = StubDetector(Some(sample_face()));
+        let detector = SequenceDetector::static_face(sample_face());
+        let liveness = StubLiveness(LivenessScore::from_probabilities(0.01, 0.98, 0.01).unwrap());
+        let embedder = CountingEmbedder {
+            embedding: Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap(),
+            calls: 0,
+        };
+
+        let mut pipeline =
+            AuthPipeline::new(detector, liveness, embedder, AuthPipelineConfig::default());
+        for _ in 0..3 {
+            let outcome = pipeline.evaluate_frame(&frame, &enrolled).unwrap();
+            assert!(
+                matches!(outcome, FrameAuthOutcome::AwaitingConsensus { .. }),
+                "must not unlock before 4-frame non-rigid check finishes; got {outcome:?}"
+            );
+        }
+        let fourth = pipeline.evaluate_frame(&frame, &enrolled).unwrap();
+        assert!(
+            matches!(fourth, FrameAuthOutcome::RigidStaticRejected { .. }),
+            "4th static frame must be rejected as RigidStatic, got {fourth:?}"
+        );
+    }
+
+    #[test]
+    fn live_matching_face_authenticates_after_consensus_and_parallax_window() {
+        let frame = Frame::from_rgb(320, 240, vec![160u8; 320 * 240 * 3]).unwrap();
+        let enrolled = vec![Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap()];
+
+        let detector = SequenceDetector::live_micro_motion();
         let liveness = StubLiveness(LivenessScore::from_probabilities(0.02, 0.96, 0.02).unwrap());
         let embedder = CountingEmbedder {
             embedding: Embedding::from_raw(&[0.98, 0.2, 0.0]).unwrap(),
@@ -446,10 +645,16 @@ mod tests {
 
         let mut pipeline =
             AuthPipeline::new(detector, liveness, embedder, AuthPipelineConfig::default());
-        let outcome = pipeline.evaluate_frame(&frame, &enrolled).unwrap();
 
+        // Frames 1..3 build 3-frame consensus while 4-frame parallax is still buffering.
+        for _ in 0..3 {
+            let out = pipeline.evaluate_frame(&frame, &enrolled).unwrap();
+            assert!(!out.is_authenticated());
+        }
+        // Frame 4 completes the 4-frame non-rigid parallax window with >=3 consecutive matches.
+        let outcome = pipeline.evaluate_frame(&frame, &enrolled).unwrap();
         assert!(outcome.is_authenticated());
-        assert_eq!(pipeline.embedder.calls, 1);
+        assert_eq!(pipeline.embedder.calls, 4);
     }
 
     #[test]
@@ -457,7 +662,7 @@ mod tests {
         let dark = Frame::from_rgb(320, 240, vec![15u8; 320 * 240 * 3]).unwrap();
         let enrolled = vec![Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap()];
 
-        let detector = StubDetector(Some(sample_face()));
+        let detector = SequenceDetector::live_micro_motion();
         let liveness = StubLiveness(LivenessScore::from_probabilities(0.0, 1.0, 0.0).unwrap());
         let embedder = CountingEmbedder {
             embedding: Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap(),
@@ -473,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn blink_auth_blocks_static_photo_and_unlocks_on_blink() {
+    fn blink_auth_blocks_static_photo_and_unlocks_after_blink_plus_consensus() {
         let frame = Frame::from_rgb(320, 240, vec![160u8; 320 * 240 * 3]).unwrap();
         let enrolled = vec![Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap()];
 
@@ -486,10 +691,10 @@ mod tests {
             ..AuthPipelineConfig::default()
         };
         let mut pipeline = BlinkAuthPipeline::new(
-            StubDetector(Some(sample_face())),
+            SequenceDetector::live_micro_motion(),
             SequenceLandmarks {
-                // 2 calibration frames (auto-armed) + 1 deep closed frame + 1 reopen frame
-                openings: vec![6.0, 6.0, 2.0, 6.0],
+                // 2 calibration frames + 1 deep closed frame + 3 open frames for consensus
+                openings: vec![6.0, 6.0, 2.0, 6.0, 6.0, 6.0],
                 idx: 0,
             },
             CountingEmbedder {
@@ -537,10 +742,37 @@ mod tests {
         ));
         assert_eq!(pipeline.embedder.calls, 0);
 
-        let final_outcome = pipeline
+        // Frame 4: blink verified -> consensus 1/3
+        let f4 = pipeline
             .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(100))
             .unwrap();
-        assert!(final_outcome.is_authenticated());
-        assert_eq!(pipeline.embedder.calls, 1);
+        assert!(matches!(
+            f4,
+            FrameAuthOutcome::AwaitingConsensus {
+                streak: 1,
+                required: 3,
+                ..
+            }
+        ));
+
+        // Frame 5: consensus 2/3
+        let f5 = pipeline
+            .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(133))
+            .unwrap();
+        assert!(matches!(
+            f5,
+            FrameAuthOutcome::AwaitingConsensus {
+                streak: 2,
+                required: 3,
+                ..
+            }
+        ));
+
+        // Frame 6: consensus 3/3 + 4-frame non-rigid parallax live -> Authenticated!
+        let f6 = pipeline
+            .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(166))
+            .unwrap();
+        assert!(f6.is_authenticated());
+        assert_eq!(pipeline.embedder.calls, 3);
     }
 }

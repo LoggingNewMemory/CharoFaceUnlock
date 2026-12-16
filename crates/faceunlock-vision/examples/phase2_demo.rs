@@ -231,6 +231,25 @@ fn print_outcome(i: usize, elapsed_ms: f64, outcome: &FrameAuthOutcome) {
                 liveness.replay_probability()
             );
         }
+        FrameAuthOutcome::RigidStaticRejected {
+            internal_span,
+            global_shift,
+            ..
+        } => {
+            println!(
+                "[{i:02}] {elapsed_ms:6.1}ms | RIGID/STATIC      (3D span={internal_span:.4} shift={global_shift:.3})",
+            );
+        }
+        FrameAuthOutcome::AwaitingConsensus {
+            streak,
+            required,
+            similarity,
+            ..
+        } => {
+            println!(
+                "[{i:02}] {elapsed_ms:6.1}ms | CONSENSUS {streak}/{required}     (sim={similarity:.3})",
+            );
+        }
         FrameAuthOutcome::AwaitingBlink {
             detection, blink, ..
         } => {

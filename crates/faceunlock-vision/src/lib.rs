@@ -25,6 +25,7 @@ pub mod liveness;
 pub mod pipeline;
 pub mod recognition;
 pub mod runtime;
+pub mod temporal;
 pub mod traits;
 pub mod yunet;
 
@@ -46,6 +47,9 @@ pub use pipeline::{
 };
 pub use recognition::{MobileFaceNetConfig, MobileFaceNetEmbedder};
 pub use runtime::{InferenceConfig, OptimizationLevel};
+pub use temporal::{
+    ConsensusStatus, ConsensusTracker, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict,
+};
 pub use traits::{
     FaceDetector, FaceEmbedder, FrameSource, LandmarkDetector, LivenessDetector, LivenessScore,
 };
