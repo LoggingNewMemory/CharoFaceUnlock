@@ -1,0 +1,302 @@
+// CharoFaceUnlock - Rust based Face Unlock for Linux
+// Copyright (C) 2026 Kana Wesley Yamada
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use faceunlock_core::{AuthFailureReason, AuthRequest, IpcResponse, ProfileStore};
+use faceunlock_vision::{
+    BlinkConfig, BlinkVerifier, CameraConfig, FaceDetector, FaceEmbedder, FaceMeshConfig,
+    FaceMeshDetector, FrameSource, InferenceConfig, LandmarkDetector, LivenessDetector,
+    LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder, V4lCamera,
+    VisionError, YuNetConfig, YuNetDetector,
+};
+use tracing::{debug, info, warn};
+
+/// Consecutive low-light frames required before aborting early so password fallback triggers fast.
+const LOW_LIGHT_ABORT_FRAMES: usize = 3;
+
+/// Contract decoupling the async IPC server from concrete camera/ONNX inference.
+pub trait Authenticator: Send + Sync {
+    fn authenticate(&self, request: &AuthRequest) -> IpcResponse;
+}
+
+/// Runtime thresholds for [`VisionAuthenticator`].
+#[derive(Debug, Clone)]
+pub struct VisionAuthConfig {
+    pub camera_device: PathBuf,
+    pub policy: LivenessPolicy,
+    pub match_threshold: f32,
+    pub liveness_threshold: f32,
+    pub min_luminance: f32,
+}
+
+struct LoadedModels {
+    detector: YuNetDetector,
+    embedder: MobileFaceNetEmbedder,
+    liveness: Option<MiniFasNetEnsemble>,
+    landmarks: Option<FaceMeshDetector>,
+}
+
+/// Preloads ONNX models once in RAM and opens `/dev/video*` strictly on demand per request.
+pub struct VisionAuthenticator<S> {
+    store: S,
+    config: VisionAuthConfig,
+    models: Mutex<LoadedModels>,
+}
+
+impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
+    /// Loads the required ONNX models from `models_dir` based on `config.policy`.
+    pub fn load(
+        store: S,
+        models_dir: &Path,
+        config: VisionAuthConfig,
+    ) -> Result<Self, VisionError> {
+        let start = Instant::now();
+        let detector =
+            YuNetDetector::from_file(models_dir.join("yunet.onnx"), YuNetConfig::default())?;
+        let embedder = MobileFaceNetEmbedder::from_file(
+            models_dir.join("mobilefacenet.onnx"),
+            MobileFaceNetConfig::default(),
+        )?;
+
+        let liveness = if matches!(
+            config.policy,
+            LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
+        ) {
+            Some(MiniFasNetEnsemble::from_files(
+                models_dir.join("minifasnet_v2.onnx"),
+                models_dir.join("minifasnet_v1se.onnx"),
+                InferenceConfig::default(),
+            )?)
+        } else {
+            None
+        };
+
+        let landmarks = if matches!(
+            config.policy,
+            LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
+        ) {
+            Some(FaceMeshDetector::from_file(
+                models_dir.join("facemesh.onnx"),
+                FaceMeshConfig::default(),
+            )?)
+        } else {
+            None
+        };
+
+        info!(
+            elapsed_ms = start.elapsed().as_millis(),
+            policy = ?config.policy,
+            "Preloaded ONNX models into daemon memory"
+        );
+
+        Ok(Self {
+            store,
+            config,
+            models: Mutex::new(LoadedModels {
+                detector,
+                embedder,
+                liveness,
+                landmarks,
+            }),
+        })
+    }
+}
+
+impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
+    fn authenticate(&self, request: &AuthRequest) -> IpcResponse {
+        let started = Instant::now();
+        let username = request.username();
+
+        let profile = match self.store.load(username) {
+            Ok(p) => p,
+            Err(err) => {
+                debug!(user = username, error = %err, "User profile not available");
+                return IpcResponse::AuthFailed {
+                    reason: AuthFailureReason::UserNotEnrolled,
+                };
+            }
+        };
+
+        let enrolled = profile.embeddings();
+        let blink_cfg = if profile.has_glasses() {
+            BlinkConfig::for_glasses()
+        } else {
+            BlinkConfig::default()
+        };
+        let mut blink = BlinkVerifier::new(blink_cfg);
+
+        // Lock preloaded models (serializing camera & ONNX access cleanly across concurrent PAM calls).
+        let mut models = match self.models.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return IpcResponse::AuthFailed {
+                    reason: AuthFailureReason::InternalError("model lock poisoned".into()),
+                };
+            }
+        };
+
+        let deadline = started + Duration::from_millis(request.timeout_ms());
+        let cam_cfg = CameraConfig::default()
+            .with_device(&self.config.camera_device)
+            .with_timeout(Some(Duration::from_millis(request.timeout_ms().min(2000))));
+
+        // Camera is opened on demand and dropped automatically on every exit path.
+        let mut camera = match V4lCamera::open(&cam_cfg) {
+            Ok(cam) => cam,
+            Err(err) => {
+                warn!(device = %self.config.camera_device.display(), error = %err, "Failed to open camera");
+                return IpcResponse::AuthFailed {
+                    reason: AuthFailureReason::InternalError(format!("camera error: {err}")),
+                };
+            }
+        };
+
+        let mut low_light_streak = 0usize;
+        let mut saw_spoof = false;
+
+        while Instant::now() < deadline {
+            let frame = match camera.capture_frame() {
+                Ok(f) => f,
+                Err(err) => {
+                    warn!(error = %err, "Frame capture error");
+                    break;
+                }
+            };
+
+            if frame.is_low_light(self.config.min_luminance) {
+                low_light_streak += 1;
+                if low_light_streak >= LOW_LIGHT_ABORT_FRAMES {
+                    info!(user = username, "Aborting auth early due to low light");
+                    return IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::LowLight,
+                    };
+                }
+                continue;
+            }
+            low_light_streak = 0;
+
+            let detection = match models.detector.detect_largest(&frame) {
+                Ok(Some(det)) => det,
+                Ok(None) => {
+                    blink.reset();
+                    continue;
+                }
+                Err(err) => {
+                    return IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::InternalError(err.to_string()),
+                    };
+                }
+            };
+
+            // Stage 1: Optional passive anti-spoofing first.
+            if matches!(
+                self.config.policy,
+                LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
+            ) && let Some(ref mut liveness) = models.liveness
+            {
+                match liveness.assess(&frame, &detection.bbox) {
+                    Ok(score) if !score.is_live(self.config.liveness_threshold) => {
+                        debug!(
+                            user = username,
+                            real = score.real_probability(),
+                            "Passive anti-spoof rejected frame"
+                        );
+                        saw_spoof = true;
+                        blink.reset();
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        return IpcResponse::AuthFailed {
+                            reason: AuthFailureReason::InternalError(err.to_string()),
+                        };
+                    }
+                }
+            }
+
+            // Stage 2: Optional hardened eye-point blink verification.
+            if matches!(
+                self.config.policy,
+                LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
+            ) && let Some(ref mut lm_det) = models.landmarks
+            {
+                let mesh = match lm_det.detect_landmarks(&frame, &detection) {
+                    Ok(m) => m,
+                    Err(err) => {
+                        return IpcResponse::AuthFailed {
+                            reason: AuthFailureReason::InternalError(err.to_string()),
+                        };
+                    }
+                };
+                let obs = blink.update_from_landmarks(&mesh, Instant::now());
+                if !obs.state.is_verified() {
+                    continue;
+                }
+            }
+
+            // Stage 3: Align 112x112 + MobileFaceNet identity comparison.
+            let aligned = match frame.align_face_112(&detection) {
+                Ok(a) => a,
+                Err(err) => {
+                    return IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::InternalError(err.to_string()),
+                    };
+                }
+            };
+            let live_emb = match models.embedder.extract(&aligned) {
+                Ok(e) => e,
+                Err(err) => {
+                    return IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::InternalError(err.to_string()),
+                    };
+                }
+            };
+
+            match live_emb.best_match_score(&enrolled) {
+                Ok(Some(sim)) if sim >= self.config.match_threshold => {
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    info!(user = username, similarity = sim, elapsed_ms, "Face authentication succeeded");
+                    return IpcResponse::AuthSuccess {
+                        username: username.to_owned(),
+                        similarity: sim,
+                        elapsed_ms,
+                    };
+                }
+                Ok(best) => {
+                    debug!(user = username, best_sim = ?best, "Face did not match enrolled profile");
+                    // Reset blink if face didn't match so another person must blink fresh.
+                    blink.reset();
+                }
+                Err(err) => {
+                    return IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::InternalError(err.to_string()),
+                    };
+                }
+            }
+        }
+
+        let reason = if saw_spoof {
+            AuthFailureReason::SpoofDetected
+        } else {
+            AuthFailureReason::Timeout
+        };
+        info!(user = username, reason = ?reason, elapsed_ms = started.elapsed().as_millis(), "Face authentication failed");
+        IpcResponse::AuthFailed { reason }
+    }
+}

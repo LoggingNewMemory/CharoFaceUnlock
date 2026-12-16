@@ -4,6 +4,7 @@ members = [
     "crates/faceunlock-core",
     "crates/faceunlock-vision",
     "crates/faceunlock-ctl",
+    "crates/faceunlockd",
 ]
 
 [workspace.package]
@@ -23,6 +24,7 @@ nalgebra = "0.35"
 ort = "2.0.0-rc.15"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 v4l = "0.14"

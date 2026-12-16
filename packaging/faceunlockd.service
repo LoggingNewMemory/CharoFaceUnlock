@@ -1,0 +1,20 @@
+[Unit]
+Description=CharoFaceUnlock 2D Face Unlock Authentication Daemon
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/faceunlockd --policy blink
+Restart=on-failure
+RestartSec=2
+User=root
+Group=root
+RuntimeDirectory=faceunlockd
+RuntimeDirectoryMode=0755
+StateDirectory=faceunlockd
+StateDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths=/var/lib/faceunlockd /run/faceunlockd
+
+[Install]
+WantedBy=multi-user.target

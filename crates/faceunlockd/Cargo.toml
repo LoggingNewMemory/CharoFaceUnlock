@@ -1,0 +1,22 @@
+[package]
+name = "faceunlockd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "faceunlockd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "faceunlockd"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+faceunlock-core.workspace = true
+faceunlock-vision.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,99 @@
+// CharoFaceUnlock - Rust based Face Unlock for Linux
+// Copyright (C) 2026 Kana Wesley Yamada
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::Parser;
+use faceunlock_core::BinaryFileProfileStore;
+use faceunlockd::{DaemonCli, DaemonServer, PeerAuthPolicy, VisionAuthConfig, VisionAuthenticator};
+use tracing::{error, info, warn};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let cli = DaemonCli::parse();
+    let models_dir = cli.resolved_models_dir();
+    let store = BinaryFileProfileStore::new(&cli.data_dir);
+
+    let peer_policy = if cli.allow_non_root {
+        warn!("Running with --allow-non-root: non-root local IPC peers are permitted (dev only)");
+        PeerAuthPolicy::AllowAnyLocal
+    } else {
+        PeerAuthPolicy::RootOnly
+    };
+
+    let auth_config = VisionAuthConfig {
+        camera_device: cli.device.clone(),
+        policy: cli.policy.into(),
+        match_threshold: cli.match_threshold,
+        liveness_threshold: cli.liveness_threshold,
+        min_luminance: cli.min_luminance,
+    };
+
+    let authenticator = match VisionAuthenticator::load(store, &models_dir, auth_config) {
+        Ok(auth) => Arc::new(auth),
+        Err(err) => {
+            error!(models_dir = %models_dir.display(), error = %err, "Failed to initialize vision models");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let server = match DaemonServer::bind(&cli.socket, peer_policy, authenticator) {
+        Ok(srv) => srv,
+        Err(err) => {
+            error!(socket = %cli.socket.display(), error = %err, "Failed to bind Unix Domain Socket");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Err(err) = server.serve_until(shutdown_signal()).await {
+        error!(error = %err, "Daemon server terminated with error");
+        return ExitCode::FAILURE;
+    }
+
+    info!("faceunlockd exited cleanly");
+    ExitCode::SUCCESS
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}

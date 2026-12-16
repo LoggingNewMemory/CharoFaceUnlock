@@ -15,12 +15,13 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::io::{self, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use faceunlock_core::{
-    Appearance, BinaryFileProfileStore, EnrolledEmbedding, PoseTarget, ProfileStore, UserProfile,
-    validate_username,
+    Appearance, AuthRequest, BinaryFileProfileStore, EnrolledEmbedding, IpcRequest, IpcResponse,
+    PoseTarget, ProfileStore, UserProfile, read_message, validate_username, write_message,
 };
 use faceunlock_vision::{
     AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, BlinkConfig, CameraConfig,
@@ -520,4 +521,51 @@ fn print_status(msg: &str) {
 fn clear_status_line() {
     print!("\r\x1b[2K");
     let _ = io::stdout().flush();
+}
+
+pub fn run_ping(socket_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let mut stream = UnixStream::connect(socket_path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+
+    write_message(&mut stream, &IpcRequest::Ping)?;
+    let resp: IpcResponse = read_message(&mut stream)?;
+    match resp {
+        IpcResponse::Pong { version } => {
+            println!("faceunlockd is alive (version {version}) at {}", socket_path.display());
+            Ok(())
+        }
+        IpcResponse::AuthFailed { reason } => Err(format!("Daemon rejected ping: {reason:?}").into()),
+        other => Err(format!("Unexpected daemon response: {other:?}").into()),
+    }
+}
+
+pub fn run_daemon_auth(
+    socket_path: &Path,
+    username: &str,
+    timeout_ms: u64,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let auth_req = AuthRequest::new(username, timeout_ms)?;
+    let mut stream = UnixStream::connect(socket_path)?;
+    // Give the socket read timeout a buffer above the requested auth timeout.
+    stream.set_read_timeout(Some(Duration::from_millis(auth_req.timeout_ms() + 3000)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+
+    write_message(&mut stream, &IpcRequest::Authenticate(auth_req))?;
+    let resp: IpcResponse = read_message(&mut stream)?;
+    match resp {
+        IpcResponse::AuthSuccess {
+            username,
+            similarity,
+            elapsed_ms,
+        } => {
+            println!("DAEMON AUTHENTICATED '{username}' in {elapsed_ms} ms (sim={similarity:.3})");
+            Ok(true)
+        }
+        IpcResponse::AuthFailed { reason } => {
+            println!("DAEMON AUTH FAILED: {reason:?}");
+            Ok(false)
+        }
+        other => Err(format!("Unexpected daemon response: {other:?}").into()),
+    }
 }

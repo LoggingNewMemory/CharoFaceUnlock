@@ -1,0 +1,210 @@
+// CharoFaceUnlock - Rust based Face Unlock for Linux
+// Copyright (C) 2026 Kana Wesley Yamada
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+use std::io::{Read, Write};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::error::CoreError;
+use crate::profile::validate_username;
+
+/// Default Unix Domain Socket path managed by `faceunlockd` (via systemd `RuntimeDirectory=faceunlockd`).
+pub const DEFAULT_SOCKET_PATH: &str = "/run/faceunlockd/faceunlockd.sock";
+
+/// Strict upper bound on IPC message payload size (64 KiB) to prevent memory exhaustion.
+pub const MAX_IPC_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// Maximum authentication timeout accepted from a client (30 seconds).
+pub const MAX_AUTH_TIMEOUT_MS: u64 = 30_000;
+
+/// Request payload sent by `pam_faceunlock.so` or `faceunlock-ctl` to authenticate a user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthRequest {
+    username: String,
+    timeout_ms: u64,
+}
+
+impl AuthRequest {
+    /// Constructs a validated [`AuthRequest`], clamping `timeout_ms` into `[500, 30_000]`.
+    pub fn new(username: impl Into<String>, timeout_ms: u64) -> Result<Self, CoreError> {
+        let username = username.into();
+        validate_username(&username)?;
+        Ok(Self {
+            username,
+            timeout_ms: timeout_ms.clamp(500, MAX_AUTH_TIMEOUT_MS),
+        })
+    }
+
+    #[inline]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    #[inline]
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+}
+
+/// Top-level IPC request envelope sent over the Unix Domain Socket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IpcRequest {
+    Ping,
+    Authenticate(AuthRequest),
+}
+
+/// Reason why an authentication attempt did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthFailureReason {
+    /// Peer UID is not permitted to invoke this daemon endpoint (`SO_PEERCRED` check failed).
+    Unauthorized,
+    /// User has no enrolled face profile on disk.
+    UserNotEnrolled,
+    /// Ambient luminance was too dark for reliable 2D RGB recognition.
+    LowLight,
+    /// Passive anti-spoofing rejected the presented face.
+    SpoofDetected,
+    /// Timed out before a verified face matched within the cosine similarity threshold.
+    Timeout,
+    /// Unexpected internal error inside the daemon.
+    InternalError(String),
+}
+
+/// Top-level IPC response envelope returned by `faceunlockd`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IpcResponse {
+    Pong {
+        version: String,
+    },
+    AuthSuccess {
+        username: String,
+        similarity: f32,
+        elapsed_ms: u64,
+    },
+    AuthFailed {
+        reason: AuthFailureReason,
+    },
+}
+
+impl IpcResponse {
+    #[inline]
+    pub fn is_auth_success(&self) -> bool {
+        matches!(self, Self::AuthSuccess { .. })
+    }
+}
+
+/// Serializes `msg` into a length-prefixed (`u32` big-endian) binary frame.
+pub fn encode_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>, CoreError> {
+    let payload =
+        bincode::serialize(msg).map_err(|e| CoreError::IpcSerialization(e.to_string()))?;
+    if payload.len() > MAX_IPC_MESSAGE_BYTES {
+        return Err(CoreError::IpcMessageTooLarge {
+            size: payload.len(),
+            max: MAX_IPC_MESSAGE_BYTES,
+        });
+    }
+    let len = payload.len() as u32;
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(&len.to_be_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
+
+/// Deserializes a message payload (without the 4-byte length prefix).
+pub fn decode_payload<T: DeserializeOwned>(payload: &[u8]) -> Result<T, CoreError> {
+    if payload.len() > MAX_IPC_MESSAGE_BYTES {
+        return Err(CoreError::IpcMessageTooLarge {
+            size: payload.len(),
+            max: MAX_IPC_MESSAGE_BYTES,
+        });
+    }
+    bincode::deserialize(payload).map_err(|e| CoreError::IpcSerialization(e.to_string()))
+}
+
+/// Synchronously writes a length-prefixed IPC message to any [`Write`] stream (used by PAM and CLI).
+pub fn write_message<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> Result<(), CoreError> {
+    let frame = encode_frame(msg)?;
+    writer
+        .write_all(&frame)
+        .and_then(|()| writer.flush())
+        .map_err(|e| CoreError::IpcIo(e.to_string()))
+}
+
+/// Synchronously reads a length-prefixed IPC message from any [`Read`] stream (used by PAM and CLI).
+pub fn read_message<R: Read, T: DeserializeOwned>(reader: &mut R) -> Result<T, CoreError> {
+    let mut len_buf = [0u8; 4];
+    reader
+        .read_exact(&mut len_buf)
+        .map_err(|e| CoreError::IpcIo(e.to_string()))?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > MAX_IPC_MESSAGE_BYTES {
+        return Err(CoreError::IpcMessageTooLarge {
+            size: len,
+            max: MAX_IPC_MESSAGE_BYTES,
+        });
+    }
+    let mut payload = vec![0u8; len];
+    reader
+        .read_exact(&mut payload)
+        .map_err(|e| CoreError::IpcIo(e.to_string()))?;
+    decode_payload(&payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    #[test]
+    fn ipc_request_and_response_roundtrip() {
+        let req = IpcRequest::Authenticate(AuthRequest::new("yamada", 3000).unwrap());
+        let mut buf = Vec::new();
+        write_message(&mut buf, &req).unwrap();
+
+        let mut cursor = Cursor::new(buf);
+        let decoded: IpcRequest = read_message(&mut cursor).unwrap();
+        assert_eq!(decoded, req);
+
+        let resp = IpcResponse::AuthSuccess {
+            username: "yamada".into(),
+            similarity: 0.91,
+            elapsed_ms: 420,
+        };
+        let mut resp_buf = Vec::new();
+        write_message(&mut resp_buf, &resp).unwrap();
+        let decoded_resp: IpcResponse = read_message(&mut Cursor::new(resp_buf)).unwrap();
+        assert_eq!(decoded_resp, resp);
+        assert!(decoded_resp.is_auth_success());
+    }
+
+    #[test]
+    fn auth_request_clamps_timeout_and_rejects_bad_username() {
+        assert!(AuthRequest::new("../etc/passwd", 3000).is_err());
+        let clamped_low = AuthRequest::new("yamada", 10).unwrap();
+        assert_eq!(clamped_low.timeout_ms(), 500);
+        let clamped_high = AuthRequest::new("yamada", 999_999).unwrap();
+        assert_eq!(clamped_high.timeout_ms(), MAX_AUTH_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn read_message_rejects_oversized_length_prefix() {
+        let fake_len = ((MAX_IPC_MESSAGE_BYTES + 1) as u32).to_be_bytes();
+        let mut cursor = Cursor::new(fake_len.to_vec());
+        let err = read_message::<_, IpcRequest>(&mut cursor).unwrap_err();
+        assert!(matches!(err, CoreError::IpcMessageTooLarge { .. }));
+    }
+}

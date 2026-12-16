@@ -1,0 +1,96 @@
+// CharoFaceUnlock - Rust based Face Unlock for Linux
+// Copyright (C) 2026 Kana Wesley Yamada
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
+use faceunlock_core::{DEFAULT_SOCKET_PATH, DEFAULT_USERS_DIR};
+use faceunlock_vision::LivenessPolicy;
+
+/// Default system path for ONNX models.
+pub const SYSTEM_MODELS_DIR: &str = "/usr/share/faceunlock/models";
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PolicyArg {
+    Passive,
+    Blink,
+    PassiveAndBlink,
+}
+
+impl From<PolicyArg> for LivenessPolicy {
+    fn from(value: PolicyArg) -> Self {
+        match value {
+            PolicyArg::Passive => LivenessPolicy::Passive,
+            PolicyArg::Blink => LivenessPolicy::Blink,
+            PolicyArg::PassiveAndBlink => LivenessPolicy::PassiveAndBlink,
+        }
+    }
+}
+
+/// CharoFaceUnlock background authentication daemon.
+#[derive(Debug, Clone, Parser)]
+#[command(name = "faceunlockd", version, about)]
+pub struct DaemonCli {
+    /// Unix Domain Socket path to listen on.
+    #[arg(long, default_value = DEFAULT_SOCKET_PATH)]
+    pub socket: PathBuf,
+
+    /// Directory storing enrolled user profiles (`<username>.bin`).
+    #[arg(long, default_value = DEFAULT_USERS_DIR)]
+    pub data_dir: PathBuf,
+
+    /// Directory containing ONNX models (`yunet.onnx`, `minifasnet_*.onnx`, `mobilefacenet.onnx`, `facemesh.onnx`).
+    #[arg(long)]
+    pub models_dir: Option<PathBuf>,
+
+    /// V4L2 webcam device path.
+    #[arg(long, default_value = "/dev/video0")]
+    pub device: PathBuf,
+
+    /// Liveness policy (`blink`, `passive`, or `passive-and-blink`).
+    #[arg(long, value_enum, default_value_t = PolicyArg::Blink)]
+    pub policy: PolicyArg,
+
+    /// Minimum cosine similarity threshold for authentication match (default: 0.60).
+    #[arg(long, default_value_t = 0.60)]
+    pub match_threshold: f32,
+
+    /// Minimum MiniFASNet ensemble `Real` probability when passive liveness is active (default: 0.85).
+    #[arg(long, default_value_t = 0.85)]
+    pub liveness_threshold: f32,
+
+    /// Minimum average BT.601 frame luminance before aborting early as low light (default: 40.0).
+    #[arg(long, default_value_t = 40.0)]
+    pub min_luminance: f32,
+
+    /// Allow non-root local Unix socket peers (development/testing only; never enable in production).
+    #[arg(long)]
+    pub allow_non_root: bool,
+}
+
+impl DaemonCli {
+    pub fn resolved_models_dir(&self) -> PathBuf {
+        if let Some(ref dir) = self.models_dir {
+            return dir.clone();
+        }
+        let local = PathBuf::from("models");
+        if local.join("yunet.onnx").exists() {
+            local
+        } else {
+            PathBuf::from(SYSTEM_MODELS_DIR)
+        }
+    }
+}

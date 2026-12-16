@@ -47,4 +47,13 @@ pub enum CoreError {
 
     #[error("profile serialization error: {0}")]
     ProfileSerialization(String),
+
+    #[error("IPC message exceeds maximum size ({size} > {max} bytes)")]
+    IpcMessageTooLarge { size: usize, max: usize },
+
+    #[error("IPC I/O error: {0}")]
+    IpcIo(String),
+
+    #[error("IPC protocol serialization error: {0}")]
+    IpcSerialization(String),
 }

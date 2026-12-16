@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use faceunlock_core::DEFAULT_USERS_DIR;
+use faceunlock_core::{DEFAULT_SOCKET_PATH, DEFAULT_USERS_DIR};
 use faceunlock_vision::LivenessPolicy;
 
 /// System installation path for pre-trained ONNX models.
@@ -38,6 +38,10 @@ pub struct Cli {
     /// V4L2 camera device path.
     #[arg(long, global = true, default_value = "/dev/video0")]
     pub device: PathBuf,
+
+    /// Unix Domain Socket path for communicating with `faceunlockd`.
+    #[arg(long, global = true, default_value = DEFAULT_SOCKET_PATH)]
+    pub socket: PathBuf,
 
     #[command(subcommand)]
     pub command: Command,
@@ -136,5 +140,18 @@ pub enum Command {
         /// Remove only the 'with glasses' appearance, keeping standard embeddings.
         #[arg(long)]
         glasses: bool,
+    },
+
+    /// Ping the running `faceunlockd` daemon over its Unix Domain Socket.
+    Ping,
+
+    /// Request live authentication from the running `faceunlockd` daemon over IPC.
+    Auth {
+        /// Enrolled username to authenticate.
+        username: String,
+
+        /// Timeout in milliseconds passed to `faceunlockd` (default: 5000).
+        #[arg(long, default_value_t = 5000)]
+        timeout_ms: u64,
     },
 }
