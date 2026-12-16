@@ -205,7 +205,10 @@ impl UserProfile {
     }
 
     /// Computes the highest cosine similarity along with the matching [`Appearance`] and [`PoseTarget`].
-    pub fn best_match(&self, live: &Embedding) -> Result<Option<(f32, Appearance, PoseTarget)>, CoreError> {
+    pub fn best_match(
+        &self,
+        live: &Embedding,
+    ) -> Result<Option<(f32, Appearance, PoseTarget)>, CoreError> {
         let mut best: Option<(f32, Appearance, PoseTarget)> = None;
         for entry in &self.embeddings {
             let sim = live.similarity(&entry.embedding)?;
@@ -284,9 +287,11 @@ impl ProfileStore for BinaryFileProfileStore {
         let payload = bincode::serialize(profile)
             .map_err(|e| CoreError::ProfileSerialization(e.to_string()))?;
 
-        let tmp_path = self
-            .dir
-            .join(format!(".{}.bin.tmp.{}", profile.username(), std::process::id()));
+        let tmp_path = self.dir.join(format!(
+            ".{}.bin.tmp.{}",
+            profile.username(),
+            std::process::id()
+        ));
 
         let mut file = OpenOptions::new()
             .write(true)
@@ -313,7 +318,10 @@ impl ProfileStore for BinaryFileProfileStore {
 
         fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600)).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
-            CoreError::ProfileIo(format!("failed to chmod 0600 '{}': {e}", tmp_path.display()))
+            CoreError::ProfileIo(format!(
+                "failed to chmod 0600 '{}': {e}",
+                tmp_path.display()
+            ))
         })?;
 
         fs::rename(&tmp_path, &final_path).map_err(|e| {
@@ -427,7 +435,10 @@ mod tests {
 
         let saved_path = store.save(&profile).unwrap();
         let mode = fs::metadata(&saved_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "profile file must have strict 0600 permissions");
+        assert_eq!(
+            mode, 0o600,
+            "profile file must have strict 0600 permissions"
+        );
 
         let mut loaded = store.load("yamada").unwrap();
         assert_eq!(loaded.username(), "yamada");

@@ -1,0 +1,22 @@
+#%PAM-1.0
+# Sample PAM configuration for KDE Plasma Login Manager (/etc/pam.d/plasmalogin)
+# Always keep an active root TTY session open when editing /etc/pam.d/* files.
+#
+# Note: plasma-login-greeter only initiates PAM when the login form is submitted
+# (press Enter on the login screen while looking at the camera).
+# Note: skipping password auth means encrypted KWallet will not auto-unlock on boot.
+
+auth       sufficient   pam_faceunlock.so timeout=5000 blink
+auth       include      system-login
+-auth      optional     pam_gnome_keyring.so
+-auth      optional     pam_kwallet5.so
+
+account    include      system-login
+
+password   include      system-login
+-password  optional     pam_gnome_keyring.so    use_authtok
+
+session    optional     pam_keyinit.so          force revoke
+session    include      system-login
+-session   optional     pam_gnome_keyring.so    auto_start
+-session   optional     pam_kwallet5.so         auto_start

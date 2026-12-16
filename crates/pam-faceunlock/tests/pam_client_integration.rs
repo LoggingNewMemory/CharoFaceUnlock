@@ -47,10 +47,8 @@ impl Authenticator for StubAuth {
 
 #[tokio::test]
 async fn pam_client_handles_allow_fallback_and_missing_daemon() {
-    let sock_path = std::env::temp_dir().join(format!(
-        "charo_pam_integration_{}.sock",
-        std::process::id()
-    ));
+    let sock_path =
+        std::env::temp_dir().join(format!("charo_pam_integration_{}.sock", std::process::id()));
 
     // When daemon is not running, PAM client must cleanly fall back (never panic/block).
     let offline_cfg = PamModuleConfig {
@@ -66,8 +64,12 @@ async fn pam_client_handles_allow_fallback_and_missing_daemon() {
     );
 
     // Start live daemon over Unix Domain Socket.
-    let server = DaemonServer::bind(&sock_path, PeerAuthPolicy::AllowAnyLocal, Arc::new(StubAuth))
-        .expect("bind test daemon socket");
+    let server = DaemonServer::bind(
+        &sock_path,
+        PeerAuthPolicy::AllowAnyLocal,
+        Arc::new(StubAuth),
+    )
+    .expect("bind test daemon socket");
     let (tx, rx) = oneshot::channel::<()>();
     let srv_task = tokio::spawn(async move {
         server

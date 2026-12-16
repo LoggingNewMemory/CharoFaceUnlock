@@ -1,6 +1,10 @@
 /target
 Cargo.lock
 models/*.onnx
+models/*.part
+local_users/
 *.bin
+*.bak
 *.png
 *.jpg
+

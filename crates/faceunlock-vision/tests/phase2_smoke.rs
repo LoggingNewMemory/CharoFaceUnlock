@@ -131,5 +131,8 @@ fn facemesh_loads_and_extracts_468_landmarks_and_ear() {
 
     assert_eq!(mesh.as_slice().len(), FACEMESH_LANDMARK_COUNT);
     let ear = mesh.average_ear();
-    assert!(ear.is_finite() && ear >= 0.0, "expected valid EAR, got {ear}");
+    assert!(
+        ear.is_finite() && ear >= 0.0,
+        "expected valid EAR, got {ear}"
+    );
 }

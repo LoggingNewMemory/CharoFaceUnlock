@@ -60,17 +60,10 @@ struct PamConv {
 
 #[link(name = "pam")]
 unsafe extern "C" {
-    fn pam_get_user(
-        pamh: *mut PamHandle,
-        user: *mut *const c_char,
-        prompt: *const c_char,
-    ) -> c_int;
+    fn pam_get_user(pamh: *mut PamHandle, user: *mut *const c_char, prompt: *const c_char)
+    -> c_int;
 
-    fn pam_get_item(
-        pamh: *const PamHandle,
-        item_type: c_int,
-        item: *mut *const c_void,
-    ) -> c_int;
+    fn pam_get_item(pamh: *const PamHandle, item_type: c_int, item: *mut *const c_void) -> c_int;
 }
 
 /// Safely extracts the target PAM username from `pamh`.

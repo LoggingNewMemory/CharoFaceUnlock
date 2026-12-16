@@ -36,7 +36,9 @@ async fn main() -> ExitCode {
     let store = BinaryFileProfileStore::new(&cli.data_dir);
 
     let peer_policy = if cli.allow_non_root {
-        warn!("Running with --allow-non-root: any local IPC peer may authenticate any user (dev only)");
+        warn!(
+            "Running with --allow-non-root: any local IPC peer may authenticate any user (dev only)"
+        );
         PeerAuthPolicy::AllowAnyLocal
     } else if cli.root_only {
         PeerAuthPolicy::RootOnly

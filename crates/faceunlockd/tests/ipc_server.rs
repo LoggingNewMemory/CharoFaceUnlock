@@ -74,7 +74,9 @@ async fn daemon_serves_ping_and_authenticate_and_cleans_up_socket() {
     let sock_for_ping = sock_path.clone();
     let pong: IpcResponse = tokio::task::spawn_blocking(move || {
         let mut stream = UnixStream::connect(&sock_for_ping).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         write_message(&mut stream, &IpcRequest::Ping).unwrap();
         read_message(&mut stream).unwrap()
     })
@@ -85,7 +87,9 @@ async fn daemon_serves_ping_and_authenticate_and_cleans_up_socket() {
     let sock_for_auth = sock_path.clone();
     let auth_ok: IpcResponse = tokio::task::spawn_blocking(move || {
         let mut stream = UnixStream::connect(&sock_for_auth).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let req = IpcRequest::Authenticate(AuthRequest::new("yamada", 3000).unwrap());
         write_message(&mut stream, &req).unwrap();
         read_message(&mut stream).unwrap()
@@ -97,7 +101,9 @@ async fn daemon_serves_ping_and_authenticate_and_cleans_up_socket() {
     let sock_for_missing = sock_path.clone();
     let auth_missing: IpcResponse = tokio::task::spawn_blocking(move || {
         let mut stream = UnixStream::connect(&sock_for_missing).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let req = IpcRequest::Authenticate(AuthRequest::new("stranger", 3000).unwrap());
         write_message(&mut stream, &req).unwrap();
         read_message(&mut stream).unwrap()
@@ -143,7 +149,9 @@ async fn root_only_peer_cred_rejects_non_root_client() {
     let sock_clone = sock_path.clone();
     let resp: IpcResponse = tokio::task::spawn_blocking(move || {
         let mut stream = UnixStream::connect(&sock_clone).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         write_message(&mut stream, &IpcRequest::Ping).unwrap();
         read_message(&mut stream).unwrap()
     })
@@ -200,7 +208,9 @@ async fn root_or_self_allows_ping_but_rejects_cross_user_auth() {
     let sock1 = sock_path.clone();
     let pong: IpcResponse = tokio::task::spawn_blocking(move || {
         let mut stream = UnixStream::connect(&sock1).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         write_message(&mut stream, &IpcRequest::Ping).unwrap();
         read_message(&mut stream).unwrap()
     })
@@ -223,7 +233,9 @@ async fn root_or_self_allows_ping_but_rejects_cross_user_auth() {
         let sock2 = sock_path.clone();
         let resp: IpcResponse = tokio::task::spawn_blocking(move || {
             let mut stream = UnixStream::connect(&sock2).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let req = IpcRequest::Authenticate(AuthRequest::new("root", 3000).unwrap());
             write_message(&mut stream, &req).unwrap();
             read_message(&mut stream).unwrap()

@@ -69,21 +69,20 @@ pub fn run_enroll(
     };
 
     let entries = capture_appearance(paths, &mut camera, username, first_appearance, opts)?;
-    let mut profile = save_or_merge_appearance(&store, paths.data_dir, username, first_appearance, entries)?;
+    let mut profile =
+        save_or_merge_appearance(&store, paths.data_dir, username, first_appearance, entries)?;
 
     // Motorola / Face ID style follow-up: offer to add an alternate glasses appearance right away.
-    if !opts.glasses && !opts.no_prompt && prompt_yes_no("Do you wear glasses? Enroll a 'with glasses' appearance now? [y/N]: ") {
+    if !opts.glasses
+        && !opts.no_prompt
+        && prompt_yes_no("Do you wear glasses? Enroll a 'with glasses' appearance now? [y/N]: ")
+    {
         println!("Put on your glasses and press Enter when ready...");
         let mut buf = String::new();
         let _ = io::stdin().read_line(&mut buf);
 
-        let glasses_entries = capture_appearance(
-            paths,
-            &mut camera,
-            username,
-            Appearance::WithGlasses,
-            opts,
-        )?;
+        let glasses_entries =
+            capture_appearance(paths, &mut camera, username, Appearance::WithGlasses, opts)?;
         profile = save_or_merge_appearance(
             &store,
             paths.data_dir,
@@ -110,10 +109,8 @@ fn capture_appearance(
     appearance: Appearance,
     opts: &EnrollOptions,
 ) -> Result<Vec<EnrolledEmbedding>, Box<dyn std::error::Error>> {
-    let detector = YuNetDetector::from_file(
-        paths.models_dir.join("yunet.onnx"),
-        YuNetConfig::default(),
-    )?;
+    let detector =
+        YuNetDetector::from_file(paths.models_dir.join("yunet.onnx"), YuNetConfig::default())?;
     let liveness = if opts.no_passive_liveness {
         None
     } else {
@@ -315,10 +312,8 @@ pub fn run_verify(
     let profile = store.load(username)?;
     let enrolled = profile.embeddings();
 
-    let detector = YuNetDetector::from_file(
-        paths.models_dir.join("yunet.onnx"),
-        YuNetConfig::default(),
-    )?;
+    let detector =
+        YuNetDetector::from_file(paths.models_dir.join("yunet.onnx"), YuNetConfig::default())?;
     let embedder = MobileFaceNetEmbedder::from_file(
         paths.models_dir.join("mobilefacenet.onnx"),
         MobileFaceNetConfig::default(),
@@ -533,10 +528,15 @@ pub fn run_ping(socket_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let resp: IpcResponse = read_message(&mut stream)?;
     match resp {
         IpcResponse::Pong { version } => {
-            println!("faceunlockd is alive (version {version}) at {}", socket_path.display());
+            println!(
+                "faceunlockd is alive (version {version}) at {}",
+                socket_path.display()
+            );
             Ok(())
         }
-        IpcResponse::AuthFailed { reason } => Err(format!("Daemon rejected ping: {reason:?}").into()),
+        IpcResponse::AuthFailed { reason } => {
+            Err(format!("Daemon rejected ping: {reason:?}").into())
+        }
         other => Err(format!("Unexpected daemon response: {other:?}").into()),
     }
 }

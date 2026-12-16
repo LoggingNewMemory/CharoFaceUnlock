@@ -197,7 +197,10 @@ fn build_roi_affine(detection: &FaceDetection, margin: f32, out_size: u32) -> (A
     let tx = half_out - alpha * center.x - beta * center.y;
     let ty = half_out + beta * center.x - alpha * center.y;
 
-    (Affine2x3::new([[alpha, beta, tx], [-beta, alpha, ty]]), side)
+    (
+        Affine2x3::new([[alpha, beta, tx], [-beta, alpha, ty]]),
+        side,
+    )
 }
 
 /// Converts an RGB [`Frame`] into an NCHW `1 x 3 x H x W` `f32` tensor in `[0.0, 1.0]`.

@@ -312,8 +312,8 @@ impl BlinkVerifier {
                     // Gently adapt baseline while eyes remain relaxed & clearly open so
                     // initial wide-eyed calibration never locks out normal relaxed reopening.
                     if open_l && open_r {
-                        self.baseline_left =
-                            (self.baseline_left * 0.96 + ear_l * 0.04).max(self.config.min_open_ear);
+                        self.baseline_left = (self.baseline_left * 0.96 + ear_l * 0.04)
+                            .max(self.config.min_open_ear);
                         self.baseline_right = (self.baseline_right * 0.96 + ear_r * 0.04)
                             .max(self.config.min_open_ear);
                     }
@@ -397,7 +397,10 @@ mod tests {
         for i in 0..2 {
             verifier.update(ear, ear, nose, t0 + Duration::from_millis(i * 33));
         }
-        assert_eq!(verifier.state(), BlinkState::EyesClosed { closed_frames: 0 });
+        assert_eq!(
+            verifier.state(),
+            BlinkState::EyesClosed { closed_frames: 0 }
+        );
     }
 
     #[test]

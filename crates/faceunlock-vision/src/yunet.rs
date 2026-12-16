@@ -273,11 +273,7 @@ fn preprocess_letterbox_bgr(frame: &Frame, in_w: usize, in_h: usize) -> (Vec<f32
     (tensor, scale)
 }
 
-fn nms(
-    mut candidates: Vec<FaceDetection>,
-    iou_threshold: f32,
-    top_k: usize,
-) -> Vec<FaceDetection> {
+fn nms(mut candidates: Vec<FaceDetection>, iou_threshold: f32, top_k: usize) -> Vec<FaceDetection> {
     candidates.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)

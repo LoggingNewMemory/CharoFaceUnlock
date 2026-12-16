@@ -350,6 +350,10 @@ if [[ "${NON_INTERACTIVE}" == false && -z "${MODE}" && -z "${SERVICES_CSV}" ]]; 
 fi
 
 if [[ "${SKIP_INSTALL}" == false ]]; then
+    if ! "${ROOT_DIR}/download_model.sh" --verify >/dev/null 2>&1; then
+        echo "Missing or incomplete ONNX models in ${ROOT_DIR}/models/; running ./download_model.sh..."
+        "${ROOT_DIR}/download_model.sh"
+    fi
     "${ROOT_DIR}/packaging/install.sh"
     systemctl restart faceunlockd
 fi

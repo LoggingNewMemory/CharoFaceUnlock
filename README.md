@@ -1,6 +1,160 @@
-# Templates
-Templates
+# CharoFaceUnlock
 
-Support Me: <br />
+Rust-based, low-latency 2D RGB face unlock system for Linux desktops (KDE Plasma `kscreenlocker`, `plasmalogin`, `sddm`, `polkit-1`, and `sudo`).
+
+CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a lightweight C-ABI PAM module (`pam_faceunlock.so`) communicates over a Unix Domain Socket with a persistent systemd daemon (`faceunlockd`) that keeps pre-trained ONNX models loaded in memory and opens the V4L2 webcam only on demand.
+
+## Features
+
+- **Native Rust + ONNX Runtime pipeline**: Direct V4L2 camera capture (`YUYV` / `MJPG` / `RGB3` / `BGR3`), YuNet face detection, Umeyama 5-point affine alignment, MobileFaceNet 512-d ArcFace embeddings, MiniFASNet dual-scale passive anti-spoofing, and MediaPipe FaceMesh 468-point blink verification.
+- **Zero-bloat PAM module**: `pam_faceunlock.so` links only `libpam`, `libgcc_s`, and `libc` — no ONNX Runtime, OpenCV, or Tokio inside login/lockscreen host processes. Fails open (`PAM_IGNORE`) on timeout, low light, or daemon outage so password fallback always works.
+- **Dual-appearance enrollment (with and without glasses)**: Multi-angle 5-pose enrollment (`Center`, `Up`, `Down`, `Left`, `Right`) gated by a live blink challenge, with optional second-pass enrollment for eyeglasses and glasses-aware blink calibration.
+- **Configurable liveness modes per PAM service**: Switch cleanly between `blink`, `noblink` (hands-free passive MiniFASNet), and `passive-and-blink` using `setup.sh`.
+- **Kernel peer credential verification**: `faceunlockd` verifies callers with `SO_PEERCRED` (`RootOrSelf` by default) so non-root `kscreenlocker_greet` can authenticate only its own UID while blocking cross-user authentication requests.
+
+## Architecture
+
+| Crate | Purpose |
+| --- | --- |
+| `faceunlock-core` | Shared geometry, Umeyama affine math, L2-normalized embeddings, 468-pt landmarks/EAR, `UserProfile` binary storage (`0600` atomic writes), and IPC protocol. |
+| `faceunlock-vision` | V4L2 MMAP camera capture, YuNet detector, MiniFASNet ensemble (`2.7x` + `4.0x` square crops), MobileFaceNet embedder, MediaPipe FaceMesh, hardened `BlinkVerifier`, and enrollment state machine. |
+| `faceunlock-ctl` | CLI for face enrollment (`enroll`), live local testing (`verify`), profile management (`list`, `remove`), and daemon checks (`ping`, `auth`). |
+| `faceunlockd` | Persistent systemd daemon preloading all ONNX models (~70–100 ms startup), serving `/run/faceunlockd/faceunlockd.sock`, and managing on-demand webcam access. |
+| `pam-faceunlock` | Minimal `cdylib` (`pam_faceunlock.so`) implementing `pam_sm_authenticate` and `pam_sm_setcred`. |
+
+## Requirements
+
+- Linux with systemd, Linux-PAM, and a V4L2 webcam (`/dev/video0`)
+- Rust toolchain (`cargo` / `rustc`, Edition 2024)
+- `curl` or `wget` and `sha256sum` (for downloading and verifying ONNX models)
+- Standard C build tools (`gcc` / `libpam` runtime)
+
+## Quick Start
+
+### 1. Clone and download ONNX models
+
+The repository does not track binary `.onnx` weights. Run `download_model.sh` to fetch all 5 required models (~19 MB total) and verify their SHA-256 checksums:
+
+```bash
+git clone https://github.com/KanaWesleyYamada/CharoFaceUnlock.git
+cd CharoFaceUnlock
+./download_model.sh
+```
+
+| Model file | Role | Size |
+| --- | --- | --- |
+| `models/yunet.onnx` | Face detection + 5-point landmarks (`face_detection_yunet_2023mar`) | ~228 KB |
+| `models/minifasnet_v2.onnx` | Passive anti-spoofing (`2.7x` crop) | ~1.7 MB |
+| `models/minifasnet_v1se.onnx` | Passive anti-spoofing (`4.0x` crop) | ~1.7 MB |
+| `models/mobilefacenet.onnx` | 512-d ArcFace face recognition (`w600k_mbf`) | ~13 MB |
+| `models/facemesh.onnx` | MediaPipe 468-point landmarks for blink & head pose | ~2.4 MB |
+
+### 2. Build in release mode
+
+```bash
+cargo build --release --workspace
+```
+
+### 3. Install binaries, daemon, and PAM configuration
+
+Keep a root shell or TTY (`Ctrl+Alt+F3`) open whenever editing `/etc/pam.d/*`.
+
+```bash
+sudo ./setup.sh
+```
+
+The interactive numbered menu lets you:
+1. Run full setup (verify/download models, install binaries & `pam_faceunlock.so`, start `faceunlockd.service`, and configure PAM).
+2. Switch PAM liveness mode (`blink`, `noblink`, `passive-and-blink`) at any time.
+3. Enroll or manage user face profiles.
+4. Cleanly revert all `/etc/pam.d/*` changes from `.charofaceunlock.bak` backups.
+
+### 4. Enroll your face
+
+```bash
+sudo faceunlock-ctl enroll "$USER"
+```
+
+Follow the prompts to blink once and look `Center`, `Up`, `Down`, `Left`, and `Right`. At the end, `faceunlock-ctl` asks if you wear glasses and lets you enroll an alternate glasses appearance into the same profile.
+
+You can also add or remove the glasses appearance later:
+
+```bash
+sudo faceunlock-ctl enroll "$USER" --glasses
+sudo faceunlock-ctl remove "$USER" --glasses
+```
+
+### 5. Verify daemon IPC
+
+```bash
+sudo faceunlock-ctl ping
+sudo faceunlock-ctl auth "$USER"
+```
+
+To test PAM directly without locking your session (requires `pamtester`):
+
+```bash
+sudo pamtester sudo "$USER" authenticate
+```
+
+## Liveness Modes
+
+You can set the mode per PAM service via `sudo ./setup.sh` or directly on the `pam_faceunlock.so` line in `/etc/pam.d/*`:
+
+| Mode | PAM argument | Security | UX |
+| --- | --- | --- | --- |
+| **Blink** (recommended) | `blink` | Blocks printed photos and phone screens (requires live symmetrical blink) | Natural blink once while looking at the camera |
+| **No Blink** | `noblink` | Passive MiniFASNet texture/context check only (can be fooled by bright close-up OLED phone photos) | Completely hands-free (~0.5–0.8 s) |
+| **Passive + Blink** | `policy=passive-and-blink` | Strictest (both MiniFASNet and live blink must pass) | Can be sensitive to strong monitor glare on eyeglasses |
+
+Example PAM line in `/etc/pam.d/kde`:
+
+```pam
+auth       sufficient   pam_faceunlock.so timeout=5000 blink
+```
+
+Supported PAM module arguments:
+- `timeout=<ms>` — authentication timeout in milliseconds (`500`–`30000`, default `5000`)
+- `blink` / `noblink` / `policy=passive|blink|passive-and-blink` — per-service liveness override
+- `quiet` (or `silent`) — suppress PAM informational messages
+- `socket=<path>` — custom daemon socket path
+
+## KDE Plasma Notes
+
+- **Lock screen (`kscreenlocker` / `Meta+L`)**: Starts PAM automatically when waking the lock screen.
+- **Boot login (`plasmalogin`)**: KDE's `plasma-login-greeter` does not start PAM until the login form is submitted. On the login screen, look at the camera and press **Enter** to trigger face unlock (your password is not required).
+- **KWallet / GNOME Keyring**: Logging in on boot via face unlock bypasses password-based `pam_unix`, so encrypted wallets will not auto-unlock until entered once (standard behavior for all non-password PAM authenticators, including fingerprint readers).
+
+## Useful Commands
+
+```bash
+# Re-verify ONNX model integrity
+./download_model.sh --verify
+
+# Non-interactive PAM mode switch
+sudo ./setup.sh --skip-install --mode noblink --services kde,polkit-1 -y
+
+# Remove pam_faceunlock.so from all configured PAM files and restore backups
+sudo ./setup.sh --remove-pam
+
+# Inspect daemon logs
+journalctl -u faceunlockd -f
+
+# List enrolled profiles
+sudo faceunlock-ctl list
+
+# Run full Rust test suite and lint checks
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## License
+
+CharoFaceUnlock is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for details.
+
+Copyright (C) 2026 Kana Wesley Yamada
+
+## Support Me
+
 - [SociaBuzz (Global)](https://sociabuzz.com/kanagawa_yamada/tribe)
 - [QRIS (Local/ID)](https://t.me/KLAGen2/1166)

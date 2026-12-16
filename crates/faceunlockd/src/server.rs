@@ -156,22 +156,18 @@ async fn handle_client<A: Authenticator + 'static>(
         return;
     }
 
-    let request: IpcRequest = match tokio::time::timeout(
-        CLIENT_READ_TIMEOUT,
-        read_async_message(&mut stream),
-    )
-    .await
-    {
-        Ok(Ok(req)) => req,
-        Ok(Err(err)) => {
-            warn!(uid = peer_uid, error = %err, "Invalid IPC request frame");
-            return;
-        }
-        Err(_) => {
-            warn!(uid = peer_uid, "Timed out reading IPC request from peer");
-            return;
-        }
-    };
+    let request: IpcRequest =
+        match tokio::time::timeout(CLIENT_READ_TIMEOUT, read_async_message(&mut stream)).await {
+            Ok(Ok(req)) => req,
+            Ok(Err(err)) => {
+                warn!(uid = peer_uid, error = %err, "Invalid IPC request frame");
+                return;
+            }
+            Err(_) => {
+                warn!(uid = peer_uid, "Timed out reading IPC request from peer");
+                return;
+            }
+        };
 
     let response = match request {
         IpcRequest::Ping => IpcResponse::Pong {
@@ -229,10 +225,7 @@ async fn read_async_message(stream: &mut UnixStream) -> Result<IpcRequest, CoreE
     decode_payload(&payload)
 }
 
-async fn write_async_message(
-    stream: &mut UnixStream,
-    msg: &IpcResponse,
-) -> Result<(), CoreError> {
+async fn write_async_message(stream: &mut UnixStream, msg: &IpcResponse) -> Result<(), CoreError> {
     let frame = encode_frame(msg)?;
     stream
         .write_all(&frame)

@@ -174,7 +174,11 @@ impl FrameSource for V4lCamera {
 
 fn negotiate_format(device: &Device, config: &CameraConfig) -> Result<Format, VisionError> {
     let candidates: Vec<FourCC> = if let Some(pref) = config.preferred_fourcc {
-        vec![FourCC::new(&pref), FourCC::new(b"YUYV"), FourCC::new(b"MJPG")]
+        vec![
+            FourCC::new(&pref),
+            FourCC::new(b"YUYV"),
+            FourCC::new(b"MJPG"),
+        ]
     } else if (config.width as u64) * (config.height as u64) <= 640 * 480 {
         // At 640x480, YUYV runs at 30fps on USB2 webcams with negligible CPU decode cost.
         vec![

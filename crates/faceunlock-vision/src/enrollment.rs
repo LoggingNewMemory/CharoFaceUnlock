@@ -325,9 +325,9 @@ where
         let required = self.config.frames_per_pose.max(1);
         let total_poses = PoseTarget::ALL.len();
 
-        let interval_ok = self
-            .last_capture_at
-            .is_none_or(|prev| now.saturating_duration_since(prev) >= self.config.min_sample_interval);
+        let interval_ok = self.last_capture_at.is_none_or(|prev| {
+            now.saturating_duration_since(prev) >= self.config.min_sample_interval
+        });
 
         if !target.matches(current) || !interval_ok {
             return Ok(EnrollmentStep::PoseGuide {
@@ -535,13 +535,19 @@ mod tests {
         // State 0: 2 framing frames
         assert!(matches!(
             session.process_frame(&frame, t0).unwrap(),
-            EnrollmentStep::FramingProgress { stable_frames: 1, .. }
+            EnrollmentStep::FramingProgress {
+                stable_frames: 1,
+                ..
+            }
         ));
         assert!(matches!(
             session
                 .process_frame(&frame, t0 + Duration::from_millis(33))
                 .unwrap(),
-            EnrollmentStep::FramingProgress { stable_frames: 2, .. }
+            EnrollmentStep::FramingProgress {
+                stable_frames: 2,
+                ..
+            }
         ));
         assert_eq!(session.stage(), EnrollmentStage::BlinkVerification);
 

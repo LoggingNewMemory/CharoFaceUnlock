@@ -158,7 +158,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    if matches!(policy, LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink) {
+    if matches!(
+        policy,
+        LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
+    ) {
         let mesh_start = Instant::now();
         let landmarks = FaceMeshDetector::from_file(
             models_dir.join("facemesh.onnx"),
@@ -194,12 +197,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let mut pipeline = AuthPipeline::new(
-        detector,
-        liveness,
-        embedder,
-        AuthPipelineConfig::default(),
-    );
+    let mut pipeline =
+        AuthPipeline::new(detector, liveness, embedder, AuthPipelineConfig::default());
 
     for i in 1..=frames {
         let start = Instant::now();
