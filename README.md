@@ -6,7 +6,7 @@ CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a ligh
 
 ## Features
 
-- **Native Rust + ONNX Runtime pipeline**: Direct V4L2 camera capture (`YUYV` / `MJPG` / `RGB3` / `BGR3`), YuNet face detection, Umeyama 5-point affine alignment, MobileFaceNet 512-d ArcFace embeddings, MiniFASNet dual-scale passive anti-spoofing, and MediaPipe FaceMesh 468-point blink verification.
+- **Native Rust + ONNX Runtime pipeline**: Direct V4L2 camera capture (`YUYV` / `MJPG` / `RGB3` / `BGR3`), YuNet face detection, Umeyama 5-point affine alignment, MobileFaceNet 512-d ArcFace embeddings, MiniFASNet dual-scale passive anti-spoofing, batched MRL eye-state CNN blink verification, and MediaPipe FaceMesh enrollment pose guidance.
 - **Zero-bloat PAM module**: `pam_faceunlock.so` links only `libpam`, `libgcc_s`, and `libc` — no ONNX Runtime, OpenCV, or Tokio inside login/lockscreen host processes. Fails open (`PAM_IGNORE`) on timeout, low light, or daemon outage so password fallback always works.
 - **Dual-appearance enrollment (with and without glasses)**: Multi-angle 5-pose enrollment (`Center`, `Up`, `Down`, `Left`, `Right`) gated by a live blink challenge, with optional second-pass enrollment for eyeglasses and glasses-aware blink calibration.
 - **Configurable liveness modes per PAM service**: Switch cleanly between `blink`, `noblink` (hands-free passive MiniFASNet), and `passive-and-blink` using `setup.sh`.
@@ -62,7 +62,8 @@ cd CharoFaceUnlock
 | `models/minifasnet_v2.onnx` | Passive anti-spoofing (`2.7x` crop) | ~1.7 MB |
 | `models/minifasnet_v1se.onnx` | Passive anti-spoofing (`4.0x` crop) | ~1.7 MB |
 | `models/mobilefacenet.onnx` | 512-d ArcFace face recognition (`w600k_mbf`) | ~13 MB |
-| `models/facemesh.onnx` | MediaPipe 468-point landmarks for blink & head pose | ~2.4 MB |
+| `models/facemesh.onnx` | MediaPipe 468-point landmarks for 5-angle enrollment head pose | ~2.4 MB |
+| `models/eye_state.onnx` | MRL Eye-State CNN (`[2, 1, 32, 32]` batched) for glare-resistant blink verification | ~660 KB |
 
 ### 2. Build in release mode
 

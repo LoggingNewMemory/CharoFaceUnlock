@@ -157,6 +157,54 @@ pub trait LandmarkDetector {
     ) -> Result<FaceMesh468, VisionError>;
 }
 
+/// Synchronized per-eye open probabilities in `[0.0, 1.0]` from a single batched inference pass.
+///
+/// Invariant: both `left` and `right` are finite values in `[0.0, 1.0]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EyeOpenProbabilities {
+    left: f32,
+    right: f32,
+}
+
+impl EyeOpenProbabilities {
+    /// Constructs validated per-eye open probabilities.
+    pub fn new(left: f32, right: f32) -> Result<Self, VisionError> {
+        for (name, val) in [("left", left), ("right", right)] {
+            if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                return Err(VisionError::ModelIo(format!(
+                    "invalid eye open probability for {name}: {val}"
+                )));
+            }
+        }
+        Ok(Self { left, right })
+    }
+
+    #[inline]
+    pub fn left(&self) -> f32 {
+        self.left
+    }
+
+    #[inline]
+    pub fn right(&self) -> f32 {
+        self.right
+    }
+
+    #[inline]
+    pub fn average(&self) -> f32 {
+        0.5 * (self.left + self.right)
+    }
+}
+
+/// Abstraction over a batched open/closed eye-state classifier operating directly
+/// on an aligned `112x112` ArcFace face canvas (zero extra landmark geometry).
+pub trait EyeStateClassifier {
+    /// Classifies left and right eye openness synchronously from an aligned `112x112` RGB face.
+    fn classify_aligned(
+        &mut self,
+        aligned_face: &Frame,
+    ) -> Result<EyeOpenProbabilities, VisionError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use faceunlock_core::{FaceMesh468, Point2D};
 
+use crate::traits::EyeOpenProbabilities;
+
 /// Thresholds and anti-jitter parameters for symmetrical per-eye EAR blink verification.
 #[derive(Debug, Clone, Copy)]
 pub struct BlinkConfig {
@@ -387,6 +389,269 @@ impl BlinkVerifier {
     }
 }
 
+/// Thresholds and hysteresis parameters for probability-based eye-state blink verification
+/// backed by [`crate::EyeStateClassifier`] (`eye_state.onnx`).
+#[derive(Debug, Clone, Copy)]
+pub struct EyeBlinkConfig {
+    /// Average `P(open)` at or above which eyes count as open (default `0.75`).
+    pub open_threshold: f32,
+    /// Minimum per-eye `P(open)` required for the open state so a wink does not arm (default `0.55`).
+    pub min_eye_open: f32,
+    /// Average `P(open)` at or below which eyes count as closed (default `0.30`).
+    pub close_threshold: f32,
+    /// Maximum per-eye `P(open)` allowed during closure so **both** eyes close synchronously
+    /// (default `0.45`, rejecting single-lens monitor glare or one-eye winks).
+    pub max_eye_closed: f32,
+    /// Consecutive open frames required before arming for a blink (default `2`, ~66 ms).
+    pub min_open_frames: u8,
+    /// Minimum consecutive closed frames required (default `1`, captures fast natural blinks at 30 fps).
+    pub min_closed_frames: u8,
+    /// Maximum consecutive closed frames allowed before resetting as prolonged closure (default `10`, ~330 ms).
+    pub max_closed_frames: u8,
+    /// Maximum hysteresis-deadband frames allowed while reopening (default `6`).
+    pub max_reopen_frames: u8,
+    /// Maximum frame-to-frame nose displacement in source pixels before resetting closure (default `20.0`).
+    pub max_head_shift_px: f32,
+    /// Maximum elapsed time from arming to completing a blink before re-arming (default `5s`).
+    pub window: Duration,
+}
+
+impl Default for EyeBlinkConfig {
+    fn default() -> Self {
+        Self {
+            open_threshold: 0.75,
+            min_eye_open: 0.55,
+            close_threshold: 0.30,
+            max_eye_closed: 0.45,
+            min_open_frames: 2,
+            min_closed_frames: 1,
+            max_closed_frames: 10,
+            max_reopen_frames: 6,
+            max_head_shift_px: 20.0,
+            window: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Hysteresis state machine for CNN eye-open probability blink detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EyeBlinkState {
+    /// Waiting for `min_open_frames` consecutive clearly open frames (`P(open) >= 0.75`).
+    WaitingOpen { open_frames: u8 },
+    /// Both eyes confirmed open; armed and waiting for a synchronous bilateral closure (`P(open) <= 0.30`).
+    Armed,
+    /// Both eyes closed synchronously for `closed_frames` consecutive frames.
+    Closed { closed_frames: u8 },
+    /// Valid closure detected; eyelids transitioning through the hysteresis deadband `(0.30, 0.75)`.
+    Reopening { closed_frames: u8, frames: u8 },
+    /// Complete `Open -> Closed (1..=max_closed_frames) -> Open` blink verified.
+    Verified,
+}
+
+impl EyeBlinkState {
+    #[inline]
+    pub fn is_verified(self) -> bool {
+        matches!(self, Self::Verified)
+    }
+}
+
+/// Per-frame eye-state probability snapshot emitted by [`EyeBlinkVerifier`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EyeBlinkObservation {
+    pub state: EyeBlinkState,
+    pub prob_open_left: f32,
+    pub prob_open_right: f32,
+}
+
+impl EyeBlinkObservation {
+    #[inline]
+    pub fn average_open(&self) -> f32 {
+        0.5 * (self.prob_open_left + self.prob_open_right)
+    }
+}
+
+/// Glare-resistant hysteresis blink verifier driven by synchronized `(P_open_left, P_open_right)`
+/// probabilities from a single batched `[2, 1, 32, 32]` ONNX eye-state inference pass.
+///
+/// Enforces:
+/// 1. Bilateral open arming (`avg >= 0.75` and each eye `>= 0.55` for `>= 2` frames).
+/// 2. Hysteresis closure (`avg <= 0.30` and **both** eyes `<= 0.45` synchronously, rejecting
+///    single-lens monitor glare and one-eye winks).
+/// 3. Natural blink duration (`1..=10` closed frames) followed by clean bilateral reopen (`>= 0.75`).
+/// 4. Nose-tip stability guard to ignore abrupt head nods.
+#[derive(Debug, Clone)]
+pub struct EyeBlinkVerifier {
+    config: EyeBlinkConfig,
+    state: EyeBlinkState,
+    last_nose: Option<Point2D>,
+    window_start: Option<Instant>,
+}
+
+impl EyeBlinkVerifier {
+    pub fn new(config: EyeBlinkConfig) -> Self {
+        Self {
+            config,
+            state: EyeBlinkState::WaitingOpen { open_frames: 0 },
+            last_nose: None,
+            window_start: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = EyeBlinkState::WaitingOpen { open_frames: 0 };
+        self.last_nose = None;
+        self.window_start = None;
+    }
+
+    #[inline]
+    pub fn state(&self) -> EyeBlinkState {
+        self.state
+    }
+
+    #[inline]
+    pub fn is_verified(&self) -> bool {
+        self.state.is_verified()
+    }
+
+    /// Advances the hysteresis blink state machine with synchronized per-eye open probabilities
+    /// and YuNet nose coordinates at timestamp `now`.
+    pub fn update(
+        &mut self,
+        probs: EyeOpenProbabilities,
+        nose: Point2D,
+        now: Instant,
+    ) -> EyeBlinkObservation {
+        let p_l = probs.left();
+        let p_r = probs.right();
+        let p_avg = probs.average();
+
+        if self.state.is_verified() || !nose.x.is_finite() || !nose.y.is_finite() {
+            return self.observation(p_l, p_r);
+        }
+
+        // Head-stability guard: abrupt head nods reset an in-progress blink closure.
+        let mut head_moved_fast = false;
+        if let Some(prev_nose) = self.last_nose
+            && prev_nose.distance(nose) > self.config.max_head_shift_px
+        {
+            head_moved_fast = true;
+            self.state = EyeBlinkState::WaitingOpen { open_frames: 0 };
+            self.window_start = None;
+        }
+        self.last_nose = Some(nose);
+
+        if head_moved_fast {
+            return self.observation(p_l, p_r);
+        }
+
+        if let Some(start) = self.window_start
+            && now.saturating_duration_since(start) > self.config.window
+        {
+            self.state = EyeBlinkState::WaitingOpen { open_frames: 0 };
+            self.window_start = None;
+        }
+
+        let is_open = p_avg >= self.config.open_threshold
+            && p_l >= self.config.min_eye_open
+            && p_r >= self.config.min_eye_open;
+        let is_closed = p_avg <= self.config.close_threshold
+            && p_l <= self.config.max_eye_closed
+            && p_r <= self.config.max_eye_closed;
+
+        let min_open = self.config.min_open_frames.max(1);
+        let min_closed = self.config.min_closed_frames.max(1);
+
+        self.state = match self.state {
+            EyeBlinkState::WaitingOpen { open_frames } => {
+                if is_open {
+                    let next = open_frames.saturating_add(1);
+                    if next >= min_open {
+                        self.window_start = Some(now);
+                        EyeBlinkState::Armed
+                    } else {
+                        EyeBlinkState::WaitingOpen { open_frames: next }
+                    }
+                } else {
+                    EyeBlinkState::WaitingOpen { open_frames: 0 }
+                }
+            }
+            EyeBlinkState::Armed => {
+                if is_closed {
+                    EyeBlinkState::Closed { closed_frames: 1 }
+                } else {
+                    if is_open {
+                        // Refresh blink window while eyes remain steadily open.
+                        self.window_start = Some(now);
+                    }
+                    EyeBlinkState::Armed
+                }
+            }
+            EyeBlinkState::Closed { closed_frames } => {
+                if is_closed {
+                    let next = closed_frames.saturating_add(1);
+                    if next > self.config.max_closed_frames {
+                        self.window_start = None;
+                        EyeBlinkState::WaitingOpen { open_frames: 0 }
+                    } else {
+                        EyeBlinkState::Closed {
+                            closed_frames: next,
+                        }
+                    }
+                } else if is_open && closed_frames >= min_closed {
+                    EyeBlinkState::Verified
+                } else if closed_frames >= min_closed && self.config.max_reopen_frames > 0 {
+                    // Eyelids transitioning upward through hysteresis deadband (0.30..0.75).
+                    EyeBlinkState::Reopening {
+                        closed_frames,
+                        frames: 1,
+                    }
+                } else {
+                    self.window_start = None;
+                    EyeBlinkState::WaitingOpen { open_frames: 0 }
+                }
+            }
+            EyeBlinkState::Reopening {
+                closed_frames,
+                frames,
+            } => {
+                if is_open {
+                    EyeBlinkState::Verified
+                } else if is_closed {
+                    let next = closed_frames.saturating_add(1);
+                    if next > self.config.max_closed_frames {
+                        self.window_start = None;
+                        EyeBlinkState::WaitingOpen { open_frames: 0 }
+                    } else {
+                        EyeBlinkState::Closed {
+                            closed_frames: next,
+                        }
+                    }
+                } else if frames < self.config.max_reopen_frames {
+                    EyeBlinkState::Reopening {
+                        closed_frames,
+                        frames: frames + 1,
+                    }
+                } else {
+                    self.window_start = None;
+                    EyeBlinkState::WaitingOpen { open_frames: 0 }
+                }
+            }
+            EyeBlinkState::Verified => EyeBlinkState::Verified,
+        };
+
+        self.observation(p_l, p_r)
+    }
+
+    #[inline]
+    fn observation(&self, prob_open_left: f32, prob_open_right: f32) -> EyeBlinkObservation {
+        EyeBlinkObservation {
+            state: self.state,
+            prob_open_left,
+            prob_open_right,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +762,103 @@ mod tests {
             t0 + Duration::from_millis(230),
         );
         assert_eq!(obs.state, BlinkState::WaitingOpen);
+        assert!(!verifier.is_verified());
+    }
+
+    fn p(l: f32, r: f32) -> EyeOpenProbabilities {
+        EyeOpenProbabilities::new(l, r).unwrap()
+    }
+
+    #[test]
+    fn eye_blink_hysteresis_verifies_natural_fast_blink_with_glasses_asymmetry() {
+        let t0 = Instant::now();
+        let nose = Point2D::new(320.0, 240.0);
+        let mut verifier = EyeBlinkVerifier::new(EyeBlinkConfig::default());
+
+        // 2 open frames arm the detector
+        assert_eq!(
+            verifier.update(p(0.95, 0.91), nose, t0).state,
+            EyeBlinkState::WaitingOpen { open_frames: 1 }
+        );
+        assert_eq!(
+            verifier
+                .update(p(0.94, 0.90), nose, t0 + Duration::from_millis(33))
+                .state,
+            EyeBlinkState::Armed
+        );
+
+        // 1 closed frame with mild glare on right lens (0.06 & 0.24 -> avg 0.15 <= 0.30, both <= 0.45)
+        assert_eq!(
+            verifier
+                .update(p(0.06, 0.24), nose, t0 + Duration::from_millis(66))
+                .state,
+            EyeBlinkState::Closed { closed_frames: 1 }
+        );
+
+        // 1 reopening frame in deadband (0.55)
+        assert_eq!(
+            verifier
+                .update(p(0.58, 0.52), nose, t0 + Duration::from_millis(99))
+                .state,
+            EyeBlinkState::Reopening {
+                closed_frames: 1,
+                frames: 1
+            }
+        );
+
+        // Reopened clearly -> Verified!
+        let final_obs = verifier.update(p(0.92, 0.88), nose, t0 + Duration::from_millis(132));
+        assert_eq!(final_obs.state, EyeBlinkState::Verified);
+        assert!(verifier.is_verified());
+    }
+
+    #[test]
+    fn eye_blink_rejects_single_lens_glare_and_deadband_jitter() {
+        let t0 = Instant::now();
+        let nose = Point2D::new(320.0, 240.0);
+        let mut verifier = EyeBlinkVerifier::new(EyeBlinkConfig::default());
+
+        verifier.update(p(0.95, 0.95), nose, t0);
+        verifier.update(p(0.95, 0.95), nose, t0 + Duration::from_millis(33));
+        assert_eq!(verifier.state(), EyeBlinkState::Armed);
+
+        // Glare hits only left lens (0.05) while right stays open (0.88) -> must NOT close
+        let o1 = verifier.update(p(0.05, 0.88), nose, t0 + Duration::from_millis(66));
+        assert_eq!(o1.state, EyeBlinkState::Armed);
+
+        // Even if avg <= 0.30 (0.04 & 0.52 -> avg 0.28), right > max_eye_closed (0.45) -> rejected
+        let o2 = verifier.update(p(0.04, 0.52), nose, t0 + Duration::from_millis(99));
+        assert_eq!(o2.state, EyeBlinkState::Armed);
+
+        // Mid-zone jitter (0.50, 0.50) never crosses close_threshold (0.30)
+        let o3 = verifier.update(p(0.50, 0.50), nose, t0 + Duration::from_millis(132));
+        assert_eq!(o3.state, EyeBlinkState::Armed);
+
+        verifier.update(p(0.95, 0.95), nose, t0 + Duration::from_millis(165));
+        assert!(!verifier.is_verified());
+    }
+
+    #[test]
+    fn eye_blink_rejects_prolonged_closure_and_static_photo() {
+        let t0 = Instant::now();
+        let nose = Point2D::new(320.0, 240.0);
+        let mut verifier = EyeBlinkVerifier::new(EyeBlinkConfig::default());
+
+        // Static photo stays open forever
+        for i in 0..10 {
+            verifier.update(p(0.96, 0.95), nose, t0 + Duration::from_millis(i * 33));
+        }
+        assert!(!verifier.is_verified());
+
+        // Prolonged eye closure (> 10 frames) resets instead of verifying
+        for i in 10..22 {
+            verifier.update(p(0.05, 0.05), nose, t0 + Duration::from_millis(i * 33));
+        }
+        assert_eq!(
+            verifier.state(),
+            EyeBlinkState::WaitingOpen { open_frames: 0 }
+        );
+        verifier.update(p(0.95, 0.95), nose, t0 + Duration::from_millis(800));
         assert!(!verifier.is_verified());
     }
 }

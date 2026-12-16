@@ -255,11 +255,11 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
         );
     }
 
-    let (luma_text, ear_text, fas_text, fas_emerald) = if let Some(ref sample) = app.latest_preview
+    let (luma_text, eye_text, fas_text, fas_emerald) = if let Some(ref sample) = app.latest_preview
     {
-        let ear = match (sample.ear_left, sample.ear_right) {
-            (Some(l), Some(r)) => format!("EAR L:{l:.2} R:{r:.2}"),
-            _ => "EAR: --".to_string(),
+        let eyes = match (sample.eye_open_left, sample.eye_open_right) {
+            (Some(l), Some(r)) => format!("Eyes L:{:.0}% R:{:.0}%", l * 100.0, r * 100.0),
+            _ => "Eyes: --".to_string(),
         };
         let (fas_label, fas_ok) = match sample.liveness_real {
             Some(real) => (format!("Real: {real:.2}"), real >= 0.90),
@@ -268,14 +268,14 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
         };
         (
             format!("Luma: {:.0}", sample.luminance),
-            ear,
+            eyes,
             fas_label,
             fas_ok,
         )
     } else {
         (
             "Luma: Standby".to_string(),
-            "EAR: On-demand".to_string(),
+            "Eyes: On-demand".to_string(),
             format!("{} Ready", policy_label(app.selected_policy)),
             app.snapshot.daemon_online,
         )
@@ -285,7 +285,7 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
     let mut cursor_x = rect.left() + 14.0;
     cursor_x = draw_hud_pill(&painter, cursor_x, hud_y, "YuNet 640x640", false);
     cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &luma_text, false);
-    cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &ear_text, false);
+    cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &eye_text, false);
     let _ = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &fas_text, fas_emerald);
 }
 
@@ -455,7 +455,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                                 .color(Palette::TEXT_PRIMARY),
                         );
                         let sub = if glasses_count > 0 {
-                            format!("5 poses · {glasses_count} vectors · Glasses EAR mode enabled")
+                            format!("5 poses · {glasses_count} vectors · Glare-resistant blink CNN")
                         } else {
                             "Optional second pass for reliable recognition with eyeglasses"
                                 .to_string()
@@ -580,7 +580,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             app.selected_policy == AuthPolicy::Blink,
             "Blink Only",
-            "Symmetrical eye-point EAR blink + 4-frame 3D parallax + 3-frame match consensus (>= 0.72).",
+            "Batched MRL eye-state CNN blink + 4-frame 3D parallax + 3-frame match consensus (>= 0.72).",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::Blink
@@ -936,7 +936,7 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
                 render_page_title(
                     ui,
                     "Liveness & Camera",
-                    "Preview V4L2 camera framing, live EAR & MiniFASNet scores, and test live authentication.",
+                    "Preview V4L2 camera framing, live eye-open & MiniFASNet scores, and test live authentication.",
                 );
             });
         },

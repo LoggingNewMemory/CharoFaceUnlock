@@ -52,7 +52,7 @@ pub struct DaemonCli {
     #[arg(long, default_value = DEFAULT_USERS_DIR)]
     pub data_dir: PathBuf,
 
-    /// Directory containing ONNX models (`yunet.onnx`, `minifasnet_*.onnx`, `mobilefacenet.onnx`, `facemesh.onnx`).
+    /// Directory containing ONNX models (`yunet.onnx`, `minifasnet_*.onnx`, `mobilefacenet.onnx`, `eye_state.onnx`).
     #[arg(long)]
     pub models_dir: Option<PathBuf>,
 

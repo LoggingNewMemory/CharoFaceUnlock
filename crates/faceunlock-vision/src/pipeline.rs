@@ -18,14 +18,14 @@ use std::time::Instant;
 
 use faceunlock_core::{Embedding, FaceDetection};
 
-use crate::blink::{BlinkConfig, BlinkObservation, BlinkVerifier};
+use crate::blink::{EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier};
 use crate::error::VisionError;
 use crate::frame::Frame;
 use crate::temporal::{
     ConsensusStatus, ConsensusTracker, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict,
 };
 use crate::traits::{
-    FaceDetector, FaceEmbedder, FrameSource, LandmarkDetector, LivenessDetector, LivenessScore,
+    EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource, LivenessDetector, LivenessScore,
 };
 
 /// Anti-spoofing policy selected for authentication.
@@ -57,8 +57,8 @@ pub struct AuthPipelineConfig {
     pub parallax: ParallaxConfig,
     /// Anti-spoofing policy (`Passive`, `Blink`, or `PassiveAndBlink`).
     pub liveness_policy: LivenessPolicy,
-    /// EAR thresholds and timeout window used when optional blink verification is enabled.
-    pub blink: BlinkConfig,
+    /// Hysteresis eye-state thresholds and window used when active blink verification is enabled.
+    pub blink: EyeBlinkConfig,
 }
 
 impl Default for AuthPipelineConfig {
@@ -71,7 +71,7 @@ impl Default for AuthPipelineConfig {
             enable_parallax_check: true,
             parallax: ParallaxConfig::default(),
             liveness_policy: LivenessPolicy::Passive,
-            blink: BlinkConfig::default(),
+            blink: EyeBlinkConfig::default(),
         }
     }
 }
@@ -94,11 +94,11 @@ pub enum FrameAuthOutcome {
         internal_span: f32,
         global_shift: f32,
     },
-    /// Active blink liveness is enabled and awaiting a symmetrical multi-frame blink.
+    /// Active blink liveness is enabled and awaiting a synchronous bilateral blink.
     AwaitingBlink {
         detection: FaceDetection,
         liveness: Option<LivenessScore>,
-        blink: BlinkObservation,
+        blink: EyeBlinkObservation,
     },
     /// Frame passed liveness and cosine similarity; waiting for multi-frame consensus / 4-frame parallax.
     AwaitingConsensus {
@@ -215,10 +215,11 @@ where
             });
         }
 
-        match_with_consensus(
+        let aligned = frame.align_face_112(&detection)?;
+        match_aligned_with_consensus(
             &mut self.embedder,
             &mut self.consensus,
-            frame,
+            &aligned,
             detection,
             Some(liveness),
             parallax_verdict,
@@ -238,41 +239,44 @@ where
     }
 }
 
-/// Stateful authentication pipeline supporting active blink verification (`Blink` or
-/// `PassiveAndBlink`), 4-frame non-rigid 3D parallax, and 3-frame consecutive consensus.
-pub struct BlinkAuthPipeline<D, M, E, L> {
+/// Stateful authentication pipeline supporting batched eye-state CNN blink verification
+/// (`Blink` or `PassiveAndBlink`), 4-frame non-rigid 3D parallax, and 3-frame consecutive consensus.
+///
+/// Aligns each face to `112x112` once per frame and reuses that buffer for both eye-state
+/// classification (`[2, 1, 32, 32]`) and MobileFaceNet identity matching.
+pub struct BlinkAuthPipeline<D, C, E, L> {
     detector: D,
-    landmarks: M,
+    eye_state: C,
     embedder: E,
     passive: Option<L>,
-    blink: BlinkVerifier,
+    blink: EyeBlinkVerifier,
     parallax: NonRigidParallaxChecker,
     consensus: ConsensusTracker,
     config: AuthPipelineConfig,
 }
 
-impl<D, M, E, L> BlinkAuthPipeline<D, M, E, L>
+impl<D, C, E, L> BlinkAuthPipeline<D, C, E, L>
 where
     D: FaceDetector,
-    M: LandmarkDetector,
+    C: EyeStateClassifier,
     E: FaceEmbedder,
     L: LivenessDetector,
 {
-    /// Creates a blink-capable authentication pipeline.
+    /// Creates a blink-capable authentication pipeline backed by an [`EyeStateClassifier`].
     ///
     /// Pass `passive = Some(ensemble)` with [`LivenessPolicy::PassiveAndBlink`], or
     /// `passive = None` with [`LivenessPolicy::Blink`].
     pub fn new(
         detector: D,
-        landmarks: M,
+        eye_state: C,
         embedder: E,
         passive: Option<L>,
         config: AuthPipelineConfig,
     ) -> Self {
-        let blink = BlinkVerifier::new(config.blink);
+        let blink = EyeBlinkVerifier::new(config.blink);
         Self {
             detector,
-            landmarks,
+            eye_state,
             embedder,
             passive,
             blink,
@@ -346,12 +350,15 @@ where
             passive_score = Some(score);
         }
 
+        // Align 112x112 once and reuse for both eye-state CNN and MobileFaceNet.
+        let aligned = frame.align_face_112(&detection)?;
+
         if matches!(
             self.config.liveness_policy,
             LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
         ) {
-            let lm = self.landmarks.detect_landmarks(frame, &detection)?;
-            let blink = self.blink.update_from_landmarks(&lm, now);
+            let probs = self.eye_state.classify_aligned(&aligned)?;
+            let blink = self.blink.update(probs, detection.landmarks.nose, now);
             if !blink.state.is_verified() {
                 self.consensus.reset();
                 return Ok(FrameAuthOutcome::AwaitingBlink {
@@ -362,10 +369,10 @@ where
             }
         }
 
-        match_with_consensus(
+        match_aligned_with_consensus(
             &mut self.embedder,
             &mut self.consensus,
-            frame,
+            &aligned,
             detection,
             passive_score,
             parallax_verdict,
@@ -386,18 +393,17 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn match_with_consensus<E: FaceEmbedder>(
+fn match_aligned_with_consensus<E: FaceEmbedder>(
     embedder: &mut E,
     consensus: &mut ConsensusTracker,
-    frame: &Frame,
+    aligned: &Frame,
     detection: FaceDetection,
     liveness: Option<LivenessScore>,
     parallax: ParallaxVerdict,
     enrolled: &[Embedding],
     match_threshold: f32,
 ) -> Result<FrameAuthOutcome, VisionError> {
-    let aligned = frame.align_face_112(&detection)?;
-    let live_embedding = embedder.extract(&aligned)?;
+    let live_embedding = embedder.extract(aligned)?;
     let best_similarity = live_embedding.best_match_score(enrolled)?;
 
     if let Some(sim) = best_similarity
@@ -452,10 +458,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::blink::BlinkState;
-    use faceunlock_core::{
-        ARCFACE_REF_112, BoundingBox, FACEMESH_LANDMARK_COUNT, FaceLandmarks5, FaceMesh468,
-    };
+    use crate::blink::EyeBlinkState;
+    use crate::traits::EyeOpenProbabilities;
+    use faceunlock_core::{ARCFACE_REF_112, BoundingBox, FaceLandmarks5};
 
     struct SequenceDetector {
         detections: Vec<FaceDetection>,
@@ -517,46 +522,19 @@ mod tests {
         }
     }
 
-    struct SequenceLandmarks {
-        openings: Vec<f32>,
+    struct SequenceEyeState {
+        probs: Vec<(f32, f32)>,
         idx: usize,
     }
 
-    impl LandmarkDetector for SequenceLandmarks {
-        fn detect_landmarks(
+    impl EyeStateClassifier for SequenceEyeState {
+        fn classify_aligned(
             &mut self,
-            _frame: &Frame,
-            _detection: &FaceDetection,
-        ) -> Result<FaceMesh468, VisionError> {
-            let opening = self.openings[self.idx.min(self.openings.len() - 1)];
+            _aligned_face: &Frame,
+        ) -> Result<EyeOpenProbabilities, VisionError> {
+            let (l, r) = self.probs[self.idx.min(self.probs.len() - 1)];
             self.idx += 1;
-
-            let mut xyz = vec![0.0_f32; FACEMESH_LANDMARK_COUNT * 3];
-            let mut set = |idx: usize, x: f32, y: f32| {
-                xyz[3 * idx] = x;
-                xyz[3 * idx + 1] = y;
-            };
-
-            set(33, 10.0, 50.0);
-            set(160, 16.0, 50.0 - opening * 0.5);
-            set(159, 20.0, 50.0 - opening * 0.5);
-            set(158, 24.0, 50.0 - opening * 0.5);
-            set(133, 30.0, 50.0);
-            set(153, 24.0, 50.0 + opening * 0.5);
-            set(145, 20.0, 50.0 + opening * 0.5);
-            set(144, 16.0, 50.0 + opening * 0.5);
-
-            set(362, 60.0, 50.0);
-            set(385, 66.0, 50.0 - opening * 0.5);
-            set(386, 70.0, 50.0 - opening * 0.5);
-            set(387, 74.0, 50.0 - opening * 0.5);
-            set(263, 80.0, 50.0);
-            set(373, 74.0, 50.0 + opening * 0.5);
-            set(374, 70.0, 50.0 + opening * 0.5);
-            set(380, 66.0, 50.0 + opening * 0.5);
-
-            set(1, 45.0, 80.0);
-            Ok(FaceMesh468::from_flat_xyz(&xyz).unwrap())
+            EyeOpenProbabilities::new(l, r)
         }
     }
 
@@ -684,17 +662,21 @@ mod tests {
 
         let cfg = AuthPipelineConfig {
             liveness_policy: LivenessPolicy::Blink,
-            blink: BlinkConfig {
-                baseline_frames: 2,
-                ..BlinkConfig::default()
-            },
+            blink: EyeBlinkConfig::default(),
             ..AuthPipelineConfig::default()
         };
         let mut pipeline = BlinkAuthPipeline::new(
             SequenceDetector::live_micro_motion(),
-            SequenceLandmarks {
-                // 2 calibration frames + 1 deep closed frame + 3 open frames for consensus
-                openings: vec![6.0, 6.0, 2.0, 6.0, 6.0, 6.0],
+            SequenceEyeState {
+                // 2 open frames (arm) + 1 closed frame + 3 open frames (verify + 3-frame consensus)
+                probs: vec![
+                    (0.95, 0.94),
+                    (0.93, 0.92),
+                    (0.08, 0.12),
+                    (0.94, 0.93),
+                    (0.95, 0.94),
+                    (0.95, 0.94),
+                ],
                 idx: 0,
             },
             CountingEmbedder {
@@ -709,8 +691,8 @@ mod tests {
         assert!(matches!(
             pipeline.evaluate_frame(&frame, &enrolled, t0).unwrap(),
             FrameAuthOutcome::AwaitingBlink {
-                blink: BlinkObservation {
-                    state: BlinkState::Calibrating { samples: 1 },
+                blink: EyeBlinkObservation {
+                    state: EyeBlinkState::WaitingOpen { open_frames: 1 },
                     ..
                 },
                 ..
@@ -721,8 +703,8 @@ mod tests {
                 .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(33))
                 .unwrap(),
             FrameAuthOutcome::AwaitingBlink {
-                blink: BlinkObservation {
-                    state: BlinkState::EyesClosed { closed_frames: 0 },
+                blink: EyeBlinkObservation {
+                    state: EyeBlinkState::Armed,
                     ..
                 },
                 ..
@@ -733,8 +715,8 @@ mod tests {
                 .evaluate_frame(&frame, &enrolled, t0 + Duration::from_millis(66))
                 .unwrap(),
             FrameAuthOutcome::AwaitingBlink {
-                blink: BlinkObservation {
-                    state: BlinkState::EyesClosed { closed_frames: 2 },
+                blink: EyeBlinkObservation {
+                    state: EyeBlinkState::Closed { closed_frames: 1 },
                     ..
                 },
                 ..

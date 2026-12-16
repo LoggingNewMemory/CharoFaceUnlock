@@ -22,11 +22,11 @@ use faceunlock_core::{
     Appearance, AuthFailureReason, AuthPolicy, AuthRequest, IpcResponse, ProfileStore,
 };
 use faceunlock_vision::{
-    BlinkConfig, BlinkVerifier, CameraConfig, ConsensusStatus, ConsensusTracker, FaceDetector,
-    FaceEmbedder, FaceMeshConfig, FaceMeshDetector, FrameSource, InferenceConfig, LandmarkDetector,
+    CameraConfig, ConsensusStatus, ConsensusTracker, EyeBlinkConfig, EyeBlinkVerifier,
+    EyeStateClassifier, EyeStateConfig, FaceDetector, FaceEmbedder, FrameSource, InferenceConfig,
     LivenessDetector, LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig,
-    MobileFaceNetEmbedder, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict, V4lCamera,
-    VisionError, YuNetConfig, YuNetDetector,
+    MobileFaceNetEmbedder, MrlEyeStateClassifier, NonRigidParallaxChecker, ParallaxConfig,
+    ParallaxVerdict, V4lCamera, VisionError, YuNetConfig, YuNetDetector,
 };
 use tracing::{debug, info, warn};
 
@@ -66,7 +66,7 @@ struct LoadedModels {
     detector: YuNetDetector,
     embedder: MobileFaceNetEmbedder,
     liveness: Option<MiniFasNetEnsemble>,
-    landmarks: Option<FaceMeshDetector>,
+    eye_state: Option<MrlEyeStateClassifier>,
 }
 
 /// Preloads ONNX models once in RAM and opens `/dev/video*` strictly on demand per request.
@@ -91,7 +91,7 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
             MobileFaceNetConfig::default(),
         )?;
 
-        // Preload both passive anti-spoof and FaceMesh models when present so clients
+        // Preload both passive anti-spoof and eye-state CNN models when present so clients
         // (PAM services / faceunlock-ctl) can choose blink vs no-blink per request.
         let v2_path = models_dir.join("minifasnet_v2.onnx");
         let v1se_path = models_dir.join("minifasnet_v1se.onnx");
@@ -109,15 +109,15 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
             None
         };
 
-        let facemesh_path = models_dir.join("facemesh.onnx");
+        let eye_state_path = models_dir.join("eye_state.onnx");
         let need_blink = matches!(
             config.policy,
             LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
         );
-        let landmarks = if need_blink || facemesh_path.exists() {
-            Some(FaceMeshDetector::from_file(
-                &facemesh_path,
-                FaceMeshConfig::default(),
+        let eye_state = if need_blink || eye_state_path.exists() {
+            Some(MrlEyeStateClassifier::from_file(
+                &eye_state_path,
+                EyeStateConfig::default(),
             )?)
         } else {
             None
@@ -127,7 +127,7 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
             elapsed_ms = start.elapsed().as_millis(),
             default_policy = ?config.policy,
             passive_ready = liveness.is_some(),
-            blink_ready = landmarks.is_some(),
+            blink_ready = eye_state.is_some(),
             "Preloaded ONNX models into daemon memory"
         );
 
@@ -138,7 +138,7 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
                 detector,
                 embedder,
                 liveness,
-                landmarks,
+                eye_state,
             }),
         })
     }
@@ -186,12 +186,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             .unwrap_or(self.config.policy);
 
         let enrolled = profile.embeddings();
-        let blink_cfg = if profile.has_glasses() {
-            BlinkConfig::for_glasses()
-        } else {
-            BlinkConfig::default()
-        };
-        let mut blink = BlinkVerifier::new(blink_cfg);
+        let mut blink = EyeBlinkVerifier::new(EyeBlinkConfig::default());
         let mut parallax = NonRigidParallaxChecker::new(ParallaxConfig {
             window_frames: self.config.parallax_frames.max(2),
             ..ParallaxConfig::default()
@@ -308,28 +303,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 }
             }
 
-            // Stage 2: Optional hardened eye-point blink verification.
-            if matches!(
-                active_policy,
-                LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
-            ) && let Some(ref mut lm_det) = models.landmarks
-            {
-                let mesh = match lm_det.detect_landmarks(&frame, &detection) {
-                    Ok(m) => m,
-                    Err(err) => {
-                        return IpcResponse::AuthFailed {
-                            reason: AuthFailureReason::InternalError(err.to_string()),
-                        };
-                    }
-                };
-                let obs = blink.update_from_landmarks(&mesh, Instant::now());
-                if !obs.state.is_verified() {
-                    consensus.reset();
-                    continue;
-                }
-            }
-
-            // Stage 3: Align 112x112 + MobileFaceNet identity comparison + 3-frame consecutive consensus.
+            // Align 112x112 once and reuse for both batched eye-state CNN and MobileFaceNet.
             let aligned = match frame.align_face_112(&detection) {
                 Ok(a) => a,
                 Err(err) => {
@@ -338,6 +312,36 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                     };
                 }
             };
+
+            // Stage 2: Optional glare-resistant batched MRL eye-state blink verification.
+            if matches!(
+                active_policy,
+                LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
+            ) && let Some(ref mut eye_clf) = models.eye_state
+            {
+                let probs = match eye_clf.classify_aligned(&aligned) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        return IpcResponse::AuthFailed {
+                            reason: AuthFailureReason::InternalError(err.to_string()),
+                        };
+                    }
+                };
+                let obs = blink.update(probs, detection.landmarks.nose, Instant::now());
+                debug!(
+                    user = username,
+                    p_open_l = obs.prob_open_left,
+                    p_open_r = obs.prob_open_right,
+                    state = ?obs.state,
+                    "Eye-state blink update"
+                );
+                if !obs.state.is_verified() {
+                    consensus.reset();
+                    continue;
+                }
+            }
+
+            // Stage 3: MobileFaceNet identity comparison on aligned 112x112 + 3-frame consensus.
             let live_emb = match models.embedder.extract(&aligned) {
                 Ok(e) => e,
                 Err(err) => {

@@ -34,12 +34,13 @@ use faceunlock_core::{
 };
 
 const SYSTEM_MODELS_DIR: &str = "/usr/share/faceunlock/models";
-const MODEL_FILES: [&str; 5] = [
+const MODEL_FILES: [&str; 6] = [
     "yunet.onnx",
     "minifasnet_v2.onnx",
     "minifasnet_v1se.onnx",
     "mobilefacenet.onnx",
     "facemesh.onnx",
+    "eye_state.onnx",
 ];
 
 /// Current state of a single Linux-PAM integration slot.

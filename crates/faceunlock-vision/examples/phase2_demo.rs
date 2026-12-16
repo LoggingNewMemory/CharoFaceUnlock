@@ -19,10 +19,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use faceunlock_vision::{
-    AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, CameraConfig, FaceDetector, FaceEmbedder,
-    FaceMeshConfig, FaceMeshDetector, FrameAuthOutcome, FrameSource, InferenceConfig,
-    LivenessPolicy, LivenessScore, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder,
-    V4lCamera, YuNetConfig, YuNetDetector,
+    AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, CameraConfig, EyeStateConfig,
+    FaceDetector, FaceEmbedder, FrameAuthOutcome, FrameSource, InferenceConfig, LivenessPolicy,
+    LivenessScore, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder,
+    MrlEyeStateClassifier, V4lCamera, YuNetConfig, YuNetDetector,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -162,16 +162,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         policy,
         LivenessPolicy::Blink | LivenessPolicy::PassiveAndBlink
     ) {
-        let mesh_start = Instant::now();
-        let landmarks = FaceMeshDetector::from_file(
-            models_dir.join("facemesh.onnx"),
-            FaceMeshConfig::default(),
+        let eye_start = Instant::now();
+        let eye_state = MrlEyeStateClassifier::from_file(
+            models_dir.join("eye_state.onnx"),
+            EyeStateConfig::default(),
         )?;
         println!(
-            "Loaded MediaPipe FaceMesh 468-point landmarks in {:.1} ms",
-            mesh_start.elapsed().as_secs_f64() * 1000.0
+            "Loaded MRL Eye-State CNN (batched [2,1,32,32]) in {:.1} ms",
+            eye_start.elapsed().as_secs_f64() * 1000.0
         );
-        println!("Blink once to authenticate...");
+        println!("Blink naturally once to authenticate...");
 
         let cfg = AuthPipelineConfig {
             liveness_policy: policy,
@@ -182,7 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
-        let mut pipeline = BlinkAuthPipeline::new(detector, landmarks, embedder, passive_opt, cfg);
+        let mut pipeline = BlinkAuthPipeline::new(detector, eye_state, embedder, passive_opt, cfg);
 
         for i in 1..=frames {
             let start = Instant::now();
@@ -254,13 +254,12 @@ fn print_outcome(i: usize, elapsed_ms: f64, outcome: &FrameAuthOutcome) {
             detection, blink, ..
         } => {
             println!(
-                "[{i:02}] {elapsed_ms:6.1}ms | AWAITING BLINK    (bbox={:.0}x{:.0} EAR L={:.3} (base={:.3}) | R={:.3} (base={:.3}) | state={:?})",
+                "[{i:02}] {elapsed_ms:6.1}ms | AWAITING BLINK    (bbox={:.0}x{:.0} EyeOpen L={:.3} R={:.3} avg={:.3} | state={:?})",
                 detection.bbox.width,
                 detection.bbox.height,
-                blink.ear_left,
-                blink.baseline_left,
-                blink.ear_right,
-                blink.baseline_right,
+                blink.prob_open_left,
+                blink.prob_open_right,
+                blink.average_open(),
                 blink.state
             );
         }

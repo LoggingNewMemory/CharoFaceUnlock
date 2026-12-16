@@ -18,11 +18,12 @@ use std::time::{Duration, Instant};
 
 use faceunlock_core::{Appearance, EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget};
 
-use crate::blink::{BlinkConfig, BlinkObservation, BlinkVerifier};
+use crate::blink::{EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier};
 use crate::error::VisionError;
 use crate::frame::Frame;
 use crate::traits::{
-    FaceDetector, FaceEmbedder, FrameSource, LandmarkDetector, LivenessDetector, LivenessScore,
+    EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource, LandmarkDetector,
+    LivenessDetector, LivenessScore,
 };
 
 /// Configuration for the multi-stage enrollment workflow.
@@ -46,8 +47,8 @@ pub struct EnrollmentConfig {
     pub min_sample_interval: Duration,
     /// Appearance tag applied to all embeddings captured in this session (`Standard` or `WithGlasses`).
     pub appearance: Appearance,
-    /// Hardened blink verifier configuration used in State 1.
-    pub blink: BlinkConfig,
+    /// Hysteresis eye-state blink verifier configuration used in State 1.
+    pub blink: EyeBlinkConfig,
 }
 
 impl Default for EnrollmentConfig {
@@ -62,7 +63,7 @@ impl Default for EnrollmentConfig {
             frames_per_pose: 3,
             min_sample_interval: Duration::from_millis(250),
             appearance: Appearance::Standard,
-            blink: BlinkConfig::default(),
+            blink: EyeBlinkConfig::default(),
         }
     }
 }
@@ -110,7 +111,7 @@ pub enum EnrollmentStep {
         liveness: Option<LivenessScore>,
     },
     BlinkProgress {
-        blink: BlinkObservation,
+        blink: EyeBlinkObservation,
     },
     BlinkVerified,
     PoseGuide {
@@ -134,14 +135,15 @@ pub enum EnrollmentStep {
     },
 }
 
-/// Stateful enrollment engine composing detection, anti-spoofing, FaceMesh landmarks,
-/// hardened blink verification, and identity embedding extraction.
-pub struct EnrollmentSession<D, L, M, E> {
+/// Stateful enrollment engine composing detection, anti-spoofing, FaceMesh head-pose
+/// landmarks, batched eye-state CNN blink verification, and identity embedding extraction.
+pub struct EnrollmentSession<D, L, M, C, E> {
     detector: D,
     liveness: Option<L>,
     landmarks: M,
+    eye_state: C,
     embedder: E,
-    blink: BlinkVerifier,
+    blink: EyeBlinkVerifier,
     config: EnrollmentConfig,
     stage: EnrollmentStage,
     framing_streak: usize,
@@ -149,26 +151,29 @@ pub struct EnrollmentSession<D, L, M, E> {
     entries: Vec<EnrolledEmbedding>,
 }
 
-impl<D, L, M, E> EnrollmentSession<D, L, M, E>
+impl<D, L, M, C, E> EnrollmentSession<D, L, M, C, E>
 where
     D: FaceDetector,
     L: LivenessDetector,
     M: LandmarkDetector,
+    C: EyeStateClassifier,
     E: FaceEmbedder,
 {
     pub fn new(
         detector: D,
         liveness: Option<L>,
         landmarks: M,
+        eye_state: C,
         embedder: E,
         config: EnrollmentConfig,
     ) -> Self {
-        let blink = BlinkVerifier::new(config.blink);
+        let blink = EyeBlinkVerifier::new(config.blink);
         let capacity = PoseTarget::ALL.len() * config.frames_per_pose.max(1);
         Self {
             detector,
             liveness,
             landmarks,
+            eye_state,
             embedder,
             blink,
             config,
@@ -297,8 +302,9 @@ where
         face: &FaceDetection,
         now: Instant,
     ) -> Result<EnrollmentStep, VisionError> {
-        let mesh = self.landmarks.detect_landmarks(frame, face)?;
-        let obs = self.blink.update_from_landmarks(&mesh, now);
+        let aligned = frame.align_face_112(face)?;
+        let probs = self.eye_state.classify_aligned(&aligned)?;
+        let obs = self.blink.update(probs, face.landmarks.nose, now);
         if obs.state.is_verified() {
             self.stage = EnrollmentStage::PoseCapture {
                 pose: PoseTarget::ALL[0],
@@ -420,6 +426,22 @@ mod tests {
         }
     }
 
+    struct ScriptedEyeState {
+        probs: Vec<(f32, f32)>,
+        idx: usize,
+    }
+
+    impl EyeStateClassifier for ScriptedEyeState {
+        fn classify_aligned(
+            &mut self,
+            _aligned_face: &Frame,
+        ) -> Result<crate::traits::EyeOpenProbabilities, VisionError> {
+            let (l, r) = self.probs[self.idx.min(self.probs.len() - 1)];
+            self.idx += 1;
+            crate::traits::EyeOpenProbabilities::new(l, r)
+        }
+    }
+
     struct ScriptedMesh {
         frames: Vec<(f32, f32, f32)>, // (eye_opening, yaw_dz, pitch_dz)
         idx: usize,
@@ -487,15 +509,8 @@ mod tests {
     fn full_enrollment_state_machine_walks_all_stages() {
         let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
 
-        // Script:
-        // Blink: 2 calib (auto-armed) + 1 deep closed + 1 reopen
-        // Poses (2 frames each): Center(0,0), Up(pitch_dz=-45 -> +24°), Down(+45 -> -24°), Left(yaw_dz=+45 -> -24°), Right(yaw_dz=-45 -> +24°)
-        let mut script = vec![
-            (6.0, 0.0, 0.0),
-            (6.0, 0.0, 0.0),
-            (2.0, 0.0, 0.0),
-            (6.0, 0.0, 0.0),
-        ];
+        // Script for 5 poses (2 frames each): Center(0,0), Up(pitch_dz=-45 -> +24°), Down(+45 -> -24°), Left(yaw_dz=+45 -> -24°), Right(yaw_dz=-45 -> +24°)
+        let mut script = Vec::new();
         for (yaw_dz, pitch_dz) in [
             (0.0, 0.0),   // Center
             (0.0, -45.0), // Up
@@ -511,10 +526,7 @@ mod tests {
             framing_stable_frames: 2,
             frames_per_pose: 2,
             min_sample_interval: Duration::from_millis(50),
-            blink: BlinkConfig {
-                baseline_frames: 2,
-                ..BlinkConfig::default()
-            },
+            blink: EyeBlinkConfig::default(),
             ..EnrollmentConfig::default()
         };
 
@@ -525,6 +537,10 @@ mod tests {
             )),
             ScriptedMesh {
                 frames: script,
+                idx: 0,
+            },
+            ScriptedEyeState {
+                probs: vec![(0.95, 0.94), (0.94, 0.93), (0.08, 0.12), (0.95, 0.94)],
                 idx: 0,
             },
             StubEmbedder,

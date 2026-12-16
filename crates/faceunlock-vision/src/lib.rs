@@ -19,6 +19,7 @@ pub mod blink;
 pub mod camera;
 pub mod enrollment;
 pub mod error;
+pub mod eye_state;
 pub mod facemesh;
 pub mod frame;
 pub mod liveness;
@@ -30,10 +31,16 @@ pub mod traits;
 pub mod yunet;
 
 pub use align::{ARCFACE_IMAGE_SIZE, align_face_112, warp_affine_bilinear};
-pub use blink::{BlinkConfig, BlinkObservation, BlinkState, BlinkVerifier};
+pub use blink::{
+    BlinkConfig, BlinkObservation, BlinkState, BlinkVerifier, EyeBlinkConfig, EyeBlinkObservation,
+    EyeBlinkState, EyeBlinkVerifier,
+};
 pub use camera::{CameraConfig, V4lCamera};
 pub use enrollment::{EnrollmentConfig, EnrollmentSession, EnrollmentStage, EnrollmentStep};
 pub use error::VisionError;
+pub use eye_state::{
+    EYE_CROP_SIZE_112, EYE_STATE_INPUT_SIZE, EyeStateConfig, MrlEyeStateClassifier,
+};
 pub use facemesh::{
     FACEMESH_DEFAULT_MARGIN, FACEMESH_INPUT_SIZE, FaceMeshConfig, FaceMeshDetector,
 };
@@ -51,6 +58,7 @@ pub use temporal::{
     ConsensusStatus, ConsensusTracker, NonRigidParallaxChecker, ParallaxConfig, ParallaxVerdict,
 };
 pub use traits::{
-    FaceDetector, FaceEmbedder, FrameSource, LandmarkDetector, LivenessDetector, LivenessScore,
+    EyeOpenProbabilities, EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource,
+    LandmarkDetector, LivenessDetector, LivenessScore,
 };
 pub use yunet::{YuNetConfig, YuNetDetector};

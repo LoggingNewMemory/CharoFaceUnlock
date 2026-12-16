@@ -25,10 +25,11 @@ use faceunlock_core::{
     write_message,
 };
 use faceunlock_vision::{
-    AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, BlinkConfig, CameraConfig,
-    EnrollmentConfig, EnrollmentSession, EnrollmentStep, FaceMeshConfig, FaceMeshDetector,
-    FrameAuthOutcome, FrameSource, InferenceConfig, LivenessPolicy, MiniFasNetEnsemble,
-    MobileFaceNetConfig, MobileFaceNetEmbedder, V4lCamera, YuNetConfig, YuNetDetector,
+    AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, CameraConfig, EnrollmentConfig,
+    EnrollmentSession, EnrollmentStep, EyeBlinkConfig, EyeStateConfig, FaceMeshConfig,
+    FaceMeshDetector, FrameAuthOutcome, FrameSource, InferenceConfig, LivenessPolicy,
+    MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder, MrlEyeStateClassifier,
+    V4lCamera, YuNetConfig, YuNetDetector,
 };
 
 pub struct RuntimePaths<'a> {
@@ -124,6 +125,10 @@ fn capture_appearance(
         paths.models_dir.join("facemesh.onnx"),
         FaceMeshConfig::default(),
     )?;
+    let eye_state = MrlEyeStateClassifier::from_file(
+        paths.models_dir.join("eye_state.onnx"),
+        EyeStateConfig::default(),
+    )?;
     let embedder = MobileFaceNetEmbedder::from_file(
         paths.models_dir.join("mobilefacenet.onnx"),
         MobileFaceNetConfig::default(),
@@ -136,18 +141,15 @@ fn capture_appearance(
     println!("\nStarting enrollment for '{username}' [{label}]:");
     println!("  [1/3] Center your face in front of the camera...");
 
-    let blink = match appearance {
-        Appearance::Standard => BlinkConfig::default(),
-        Appearance::WithGlasses => BlinkConfig::for_glasses(),
-    };
     let config = EnrollmentConfig {
         require_passive_liveness: !opts.no_passive_liveness,
         frames_per_pose: opts.frames_per_pose.max(1),
         appearance,
-        blink,
+        blink: EyeBlinkConfig::default(),
         ..EnrollmentConfig::default()
     };
-    let mut session = EnrollmentSession::new(detector, liveness, landmarks, embedder, config);
+    let mut session =
+        EnrollmentSession::new(detector, liveness, landmarks, eye_state, embedder, config);
 
     let deadline = Instant::now() + Duration::from_secs(opts.timeout_secs.max(5));
     let mut framing_announced = false;
@@ -205,11 +207,9 @@ fn capture_appearance(
             }
             EnrollmentStep::BlinkProgress { blink } => {
                 print_status(&format!(
-                    "Blink naturally (EAR L={:.2}/{:.2} R={:.2}/{:.2} {:?})",
-                    blink.ear_left,
-                    blink.baseline_left,
-                    blink.ear_right,
-                    blink.baseline_right,
+                    "Blink naturally (Eye Open L={:.0}% R={:.0}% {:?})",
+                    blink.prob_open_left * 100.0,
+                    blink.prob_open_right * 100.0,
                     blink.state
                 ));
             }
@@ -339,15 +339,10 @@ pub fn run_verify(
     )?;
 
     let mut camera = V4lCamera::open(&CameraConfig::default().with_device(paths.device))?;
-    let blink_cfg = if profile.has_glasses() {
-        BlinkConfig::for_glasses()
-    } else {
-        BlinkConfig::default()
-    };
     let cfg = AuthPipelineConfig {
         match_threshold: threshold,
         liveness_policy: policy,
-        blink: blink_cfg,
+        blink: EyeBlinkConfig::default(),
         ..AuthPipelineConfig::default()
     };
 
@@ -375,9 +370,9 @@ pub fn run_verify(
             }
         }
     } else {
-        let landmarks = FaceMeshDetector::from_file(
-            paths.models_dir.join("facemesh.onnx"),
-            FaceMeshConfig::default(),
+        let eye_state = MrlEyeStateClassifier::from_file(
+            paths.models_dir.join("eye_state.onnx"),
+            EyeStateConfig::default(),
         )?;
         let passive = if policy == LivenessPolicy::PassiveAndBlink {
             Some(MiniFasNetEnsemble::from_files(
@@ -388,7 +383,7 @@ pub fn run_verify(
         } else {
             None
         };
-        let mut pipeline = BlinkAuthPipeline::new(detector, landmarks, embedder, passive, cfg);
+        let mut pipeline = BlinkAuthPipeline::new(detector, eye_state, embedder, passive, cfg);
 
         while Instant::now() < deadline {
             let outcome = pipeline.evaluate_next_frame(&mut camera, &enrolled)?;
@@ -443,11 +438,9 @@ fn handle_verify_outcome(outcome: &FrameAuthOutcome, elapsed: Duration) -> bool 
         }
         FrameAuthOutcome::AwaitingBlink { blink, .. } => {
             print_status(&format!(
-                "Blink to unlock (EAR L={:.2}/{:.2} R={:.2}/{:.2} {:?})",
-                blink.ear_left,
-                blink.baseline_left,
-                blink.ear_right,
-                blink.baseline_right,
+                "Blink to unlock (Eye Open L={:.0}% R={:.0}% {:?})",
+                blink.prob_open_left * 100.0,
+                blink.prob_open_right * 100.0,
                 blink.state
             ));
             false

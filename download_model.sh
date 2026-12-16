@@ -26,13 +26,14 @@ usage() {
     cat <<'EOF'
 Usage: ./download_model.sh [OPTIONS]
 
-Downloads and verifies (SHA-256) the 5 pre-trained ONNX models required by
-CharoFaceUnlock (~19 MB total):
+Downloads and verifies (SHA-256) the 6 pre-trained ONNX models required by
+CharoFaceUnlock (~20 MB total):
   - yunet.onnx           (Face detection + 5-point landmarks, ~228 KB)
   - minifasnet_v2.onnx   (Passive anti-spoofing 2.7x crop, ~1.7 MB)
   - minifasnet_v1se.onnx (Passive anti-spoofing 4.0x crop, ~1.7 MB)
   - mobilefacenet.onnx   (512-d ArcFace face embeddings, ~13 MB)
-  - facemesh.onnx        (MediaPipe 468-pt landmarks for blink & head pose, ~2.4 MB)
+  - facemesh.onnx        (MediaPipe 468-pt landmarks for enrollment head pose, ~2.4 MB)
+  - eye_state.onnx       (MRL Eye open/closed CNN for glare-resistant blink auth, ~660 KB)
 
 Options:
   --dir <path>   Destination directory (default: ./models)
@@ -79,6 +80,7 @@ MODELS=(
     "minifasnet_v1se.onnx|ebab7f90c7833fbccd46d3a555410e78d969db5438e169b6524be444862b3676|https://github.com/yakhyo/face-anti-spoofing/releases/download/weights/MiniFASNetV1SE.onnx"
     "mobilefacenet.onnx|9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f|https://huggingface.co/deepghs/insightface/resolve/main/buffalo_s/w600k_mbf.onnx"
     "facemesh.onnx|3ca77cf59c18e4da0eccb46695bf604683fa564253e3385892981a5c274fb10f|https://github.com/yakhyo/mediapipe-face-mesh-onnx/releases/download/weights/face_mesh_Nx3x192x192.onnx"
+    "eye_state.onnx|1442d1419fe718e055cb080951d404b00bc934c7f5cf9a69c505783726a0d35e|https://huggingface.co/ankitkpandey/eyeguard/resolve/main/eye_state.onnx"
 )
 
 compute_sha256() {
@@ -171,4 +173,4 @@ if (( failures > 0 )); then
 fi
 
 echo ""
-echo "All 5 ONNX models are ready in ${MODELS_DIR}."
+echo "All 6 ONNX models are ready in ${MODELS_DIR}."

@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! On-demand V4L2 camera controller supporting both live telemetry preview
-//! (YuNet + MediaPipe FaceMesh EAR + MiniFASNet liveness) and interactive
+//! (YuNet + batched MRL Eye-State CNN + MiniFASNet liveness) and interactive
 //! 5-angle + glasses in-app face enrollment via [`EnrollmentSession`].
 
 use std::fs;
@@ -28,10 +28,10 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use faceunlock_core::{Appearance, BoundingBox, EnrolledEmbedding, Point2D, PoseTarget};
 use faceunlock_vision::{
-    BlinkConfig, CameraConfig, EnrollmentConfig, EnrollmentSession, EnrollmentStep, FaceDetector,
-    FaceMeshConfig, FaceMeshDetector, FrameSource, InferenceConfig, LandmarkDetector,
-    LivenessDetector, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder, V4lCamera,
-    YuNetConfig, YuNetDetector,
+    CameraConfig, EnrollmentConfig, EnrollmentSession, EnrollmentStep, EyeBlinkConfig,
+    EyeStateClassifier, EyeStateConfig, FaceDetector, FaceMeshConfig, FaceMeshDetector,
+    FrameSource, InferenceConfig, LivenessDetector, MiniFasNetEnsemble, MobileFaceNetConfig,
+    MobileFaceNetEmbedder, MrlEyeStateClassifier, V4lCamera, YuNetConfig, YuNetDetector,
 };
 
 use crate::system::resolve_models_dir;
@@ -84,8 +84,8 @@ pub struct PreviewSample {
     pub bbox: Option<BoundingBox>,
     pub left_eye_center: Option<Point2D>,
     pub right_eye_center: Option<Point2D>,
-    pub ear_left: Option<f32>,
-    pub ear_right: Option<f32>,
+    pub eye_open_left: Option<f32>,
+    pub eye_open_right: Option<f32>,
     pub liveness_real: Option<f32>,
 }
 
@@ -175,7 +175,7 @@ impl CameraPreviewController {
         Some((appearance, entries))
     }
 
-    /// Starts on-demand V4L2 preview with live YuNet + FaceMesh EAR + MiniFASNet HUD.
+    /// Starts on-demand V4L2 preview with live YuNet + batched Eye-State CNN + MiniFASNet HUD.
     pub fn start_preview(&mut self, ctx: egui::Context) {
         self.stop();
         self.running.store(true, Ordering::SeqCst);
@@ -213,9 +213,9 @@ impl CameraPreviewController {
             let mut detector =
                 YuNetDetector::from_file(models_dir.join("yunet.onnx"), YuNetConfig::default())
                     .ok();
-            let mut mesh = FaceMeshDetector::from_file(
-                models_dir.join("facemesh.onnx"),
-                FaceMeshConfig::default(),
+            let mut eye_state = MrlEyeStateClassifier::from_file(
+                models_dir.join("eye_state.onnx"),
+                EyeStateConfig::default(),
             )
             .ok();
             let mut liveness = MiniFasNetEnsemble::from_files(
@@ -239,8 +239,8 @@ impl CameraPreviewController {
                         let mut bbox = None;
                         let mut left_eye_center = None;
                         let mut right_eye_center = None;
-                        let mut ear_left = None;
-                        let mut ear_right = None;
+                        let mut eye_open_left = None;
+                        let mut eye_open_right = None;
 
                         if let Some(ref mut det) = detector
                             && let Ok(faces) = det.detect(&frame)
@@ -250,11 +250,12 @@ impl CameraPreviewController {
                             left_eye_center = Some(face.landmarks.left_eye);
                             right_eye_center = Some(face.landmarks.right_eye);
 
-                            if let Some(ref mut fm) = mesh
-                                && let Ok(landmarks) = fm.detect_landmarks(&frame, face)
+                            if let Some(ref mut clf) = eye_state
+                                && let Ok(aligned) = frame.align_face_112(face)
+                                && let Ok(probs) = clf.classify_aligned(&aligned)
                             {
-                                ear_left = Some(landmarks.left_eye_aspect_ratio());
-                                ear_right = Some(landmarks.right_eye_aspect_ratio());
+                                eye_open_left = Some(probs.left());
+                                eye_open_right = Some(probs.right());
                             }
                             if frame_idx % 3 == 1
                                 && let Some(ref mut fas) = liveness
@@ -280,8 +281,8 @@ impl CameraPreviewController {
                                 bbox,
                                 left_eye_center,
                                 right_eye_center,
-                                ear_left,
-                                ear_right,
+                                eye_open_left,
+                                eye_open_right,
                                 liveness_real: cached_liveness,
                             });
                         }
@@ -348,6 +349,21 @@ impl CameraPreviewController {
                     return;
                 }
             };
+            let eye_state = match MrlEyeStateClassifier::from_file(
+                models_dir.join("eye_state.onnx"),
+                EyeStateConfig::default(),
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    set_err(
+                        &error,
+                        &running,
+                        &ctx,
+                        format!("Eye-state model load failed: {err}"),
+                    );
+                    return;
+                }
+            };
             let embedder = match MobileFaceNetEmbedder::from_file(
                 models_dir.join("mobilefacenet.onnx"),
                 MobileFaceNetConfig::default(),
@@ -390,16 +406,13 @@ impl CameraPreviewController {
                 frames_per_pose,
                 appearance,
                 require_passive_liveness: liveness.is_some(),
-                blink: if appearance == Appearance::WithGlasses {
-                    BlinkConfig::for_glasses()
-                } else {
-                    BlinkConfig::default()
-                },
+                blink: EyeBlinkConfig::default(),
                 ..EnrollmentConfig::default()
             };
 
-            let mut session =
-                EnrollmentSession::new(detector, liveness, landmarks, embedder, enroll_cfg);
+            let mut session = EnrollmentSession::new(
+                detector, liveness, landmarks, eye_state, embedder, enroll_cfg,
+            );
 
             while running.load(Ordering::Relaxed) {
                 let frame = match camera.capture_frame() {
@@ -416,8 +429,8 @@ impl CameraPreviewController {
                 let color_img =
                     egui::ColorImage::from_rgb([width as usize, height as usize], frame.as_rgb());
 
-                let mut ear_left = None;
-                let mut ear_right = None;
+                let mut eye_open_left = None;
+                let mut eye_open_right = None;
                 let mut liveness_real = None;
 
                 match session.process_frame(&frame, Instant::now()) {
@@ -469,8 +482,8 @@ impl CameraPreviewController {
                                         format!("Hold steady... ({stable_frames}/{required})");
                                 }
                                 EnrollmentStep::BlinkProgress { blink } => {
-                                    ear_left = Some(blink.ear_left);
-                                    ear_right = Some(blink.ear_right);
+                                    eye_open_left = Some(blink.prob_open_left);
+                                    eye_open_right = Some(blink.prob_open_right);
                                     hud.stage_label = "Stage 2/3 · Blink Challenge".to_string();
                                     hud.guidance =
                                         "Blink once naturally to verify liveness...".to_string();
@@ -553,8 +566,8 @@ impl CameraPreviewController {
                         bbox: None,
                         left_eye_center: None,
                         right_eye_center: None,
-                        ear_left,
-                        ear_right,
+                        eye_open_left,
+                        eye_open_right,
                         liveness_real,
                     });
                 }
