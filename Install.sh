@@ -169,9 +169,9 @@ else
 fi
 
 # 3. Install binaries, PAM module, models, desktop icon/launcher, and systemd daemon
-step "[3/5] Installing binaries, PAM module, desktop app, and faceunlockd service..."
+step "[3/5] Installing binaries, PAM module, desktop app, and charoface service..."
 run_as_root "${ROOT_DIR}/packaging/install.sh"
-run_as_root systemctl restart faceunlockd.service
+run_as_root systemctl restart charoface.service
 
 # 4. Configure PAM services
 if [[ "${SKIP_PAM}" == false ]]; then
@@ -195,13 +195,13 @@ fi
 # 5. Optional first-time face enrollment
 if [[ "${SKIP_ENROLL}" == false && "${TARGET_USER}" != "root" ]]; then
     step "[5/5] Checking face enrollment for '${TARGET_USER}'..."
-    if run_as_root test -f "/var/lib/faceunlockd/users/${TARGET_USER}.bin"; then
-        echo "  Profile already exists at /var/lib/faceunlockd/users/${TARGET_USER}.bin."
-        echo "  Use 'faceunlock-gui' or 'sudo faceunlock-ctl enroll ${TARGET_USER} --glasses' to update."
+    if run_as_root test -f "/var/lib/charoface/users/${TARGET_USER}.bin"; then
+        echo "  Profile already exists at /var/lib/charoface/users/${TARGET_USER}.bin."
+        echo "  Use 'charoface-gui' or 'sudo faceunlock-ctl enroll ${TARGET_USER} --glasses' to update."
     elif [[ "${NON_INTERACTIVE}" == true ]]; then
-        echo "  No profile found yet. Enroll later via 'faceunlock-gui' or 'sudo faceunlock-ctl enroll ${TARGET_USER}'."
+        echo "  No profile found yet. Enroll later via 'charoface-gui' or 'sudo faceunlock-ctl enroll ${TARGET_USER}'."
     else
-        read -r -p "Enroll your face now via CLI? (Or choose 'n' to enroll visually in faceunlock-gui) [Y/n]: " enroll_ans
+        read -r -p "Enroll your face now via CLI? (Or choose 'n' to enroll visually in charoface-gui) [Y/n]: " enroll_ans
         if [[ "${enroll_ans:-Y}" =~ ^[Yy]$ ]]; then
             run_as_root /usr/bin/faceunlock-ctl enroll "${TARGET_USER}"
         fi
@@ -215,7 +215,7 @@ echo "CharoFaceUnlock installation complete!"
 if /usr/bin/faceunlock-ctl ping >/dev/null 2>&1; then
     echo "  Daemon IPC:  OK ($(/usr/bin/faceunlock-ctl ping))"
 else
-    echo "  Daemon IPC:  Check 'systemctl status faceunlockd'"
+    echo "  Daemon IPC:  Check 'systemctl status charoface'"
 fi
-echo "  Launch GUI:  faceunlock-gui (or open CharoFaceUnlock from your application menu)"
+echo "  Launch GUI:  charoface-gui (or open Charo Face Unlock from your application menu)"
 echo "  PAM tools:   sudo ./setup.sh   |   Rollback: sudo ./setup.sh --remove-pam"

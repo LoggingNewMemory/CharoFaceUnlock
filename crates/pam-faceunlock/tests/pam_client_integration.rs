@@ -16,8 +16,8 @@
 
 use std::sync::Arc;
 
+use charoface::{Authenticator, DaemonServer, PeerAuthPolicy};
 use faceunlock_core::{AuthFailureReason, AuthRequest, IpcResponse};
-use faceunlockd::{Authenticator, DaemonServer, PeerAuthPolicy};
 use pam_faceunlock::client::{DaemonClient, PamAuthDecision, UnixSocketDaemonClient};
 use pam_faceunlock::config::PamModuleConfig;
 use tokio::sync::oneshot;

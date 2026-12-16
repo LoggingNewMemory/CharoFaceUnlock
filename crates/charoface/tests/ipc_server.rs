@@ -19,10 +19,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use charoface::{Authenticator, DaemonServer, PeerAuthPolicy};
 use faceunlock_core::{
     AuthFailureReason, AuthRequest, IpcRequest, IpcResponse, read_message, write_message,
 };
-use faceunlockd::{Authenticator, DaemonServer, PeerAuthPolicy};
 use tokio::sync::oneshot;
 
 struct MockAuthenticator;
@@ -44,10 +44,7 @@ impl Authenticator for MockAuthenticator {
 }
 
 fn temp_socket_path(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "charo_faceunlockd_{label}_{}.sock",
-        std::process::id()
-    ))
+    std::env::temp_dir().join(format!("charo_daemon_{label}_{}.sock", std::process::id()))
 }
 
 #[tokio::test]

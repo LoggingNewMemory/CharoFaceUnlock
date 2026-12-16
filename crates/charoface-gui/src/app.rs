@@ -276,7 +276,7 @@ impl CharoGuiApp {
                     self.busy_action = true;
                     self.status_banner = Some((
                         PillTone::Gold,
-                        "Restarting faceunlockd.service via Polkit...".to_string(),
+                        "Restarting charoface.service via Polkit...".to_string(),
                     ));
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();

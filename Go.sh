@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# Fast local deploy: installs already-built release binaries/assets and restarts faceunlockd.
+# Fast local deploy: installs already-built release binaries/assets and restarts charoface.
 # Pass --build to run 'cargo build --release --workspace' first.
 
 set -euo pipefail
@@ -27,4 +27,4 @@ if [[ "${1:-}" == "--build" ]]; then
 fi
 
 sudo "${ROOT_DIR}/packaging/install.sh"
-sudo systemctl restart faceunlockd
+sudo systemctl restart charoface

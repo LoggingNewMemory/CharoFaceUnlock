@@ -70,7 +70,7 @@ impl<A: Authenticator + 'static> DaemonServer<A> {
             socket = %socket_path.display(),
             policy = ?peer_policy,
             mode = format!("{:04o}", peer_policy.socket_mode()),
-            "faceunlockd listening on Unix Domain Socket"
+            "charoface listening on Unix Domain Socket"
         );
 
         Ok(Self {
@@ -95,7 +95,7 @@ impl<A: Authenticator + 'static> DaemonServer<A> {
         loop {
             tokio::select! {
                 _ = &mut shutdown => {
-                    info!("Shutdown signal received; stopping faceunlockd");
+                    info!("Shutdown signal received; stopping charoface");
                     break;
                 }
                 accepted = self.listener.accept() => {

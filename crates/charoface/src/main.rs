@@ -17,9 +17,9 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use charoface::{DaemonCli, DaemonServer, PeerAuthPolicy, VisionAuthConfig, VisionAuthenticator};
 use clap::Parser;
 use faceunlock_core::BinaryFileProfileStore;
-use faceunlockd::{DaemonCli, DaemonServer, PeerAuthPolicy, VisionAuthConfig, VisionAuthenticator};
 use tracing::{error, info, warn};
 
 #[tokio::main]
@@ -75,7 +75,7 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    info!("faceunlockd exited cleanly");
+    info!("charoface exited cleanly");
     ExitCode::SUCCESS
 }
 

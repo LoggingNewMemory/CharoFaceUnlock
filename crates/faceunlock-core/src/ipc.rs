@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::error::CoreError;
 use crate::profile::validate_username;
 
-/// Default Unix Domain Socket path managed by `faceunlockd` (via systemd `RuntimeDirectory=faceunlockd`).
-pub const DEFAULT_SOCKET_PATH: &str = "/run/faceunlockd/faceunlockd.sock";
+/// Default Unix Domain Socket path managed by `charoface` (via systemd `RuntimeDirectory=charoface`).
+pub const DEFAULT_SOCKET_PATH: &str = "/run/charoface/charoface.sock";
 
 /// Strict upper bound on IPC message payload size (64 KiB) to prevent memory exhaustion.
 pub const MAX_IPC_MESSAGE_BYTES: usize = 64 * 1024;
@@ -114,7 +114,7 @@ pub enum AuthFailureReason {
     InternalError(String),
 }
 
-/// Top-level IPC response envelope returned by `faceunlockd`.
+/// Top-level IPC response envelope returned by `charoface`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcResponse {
     Pong {

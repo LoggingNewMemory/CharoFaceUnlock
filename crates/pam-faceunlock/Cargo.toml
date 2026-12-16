@@ -14,5 +14,5 @@ faceunlock-core.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-faceunlockd.workspace = true
+charoface.workspace = true
 tokio.workspace = true

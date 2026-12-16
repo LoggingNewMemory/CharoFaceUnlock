@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Linux system integration layer for `faceunlock-gui`: live `faceunlockd` IPC
+//! Linux system integration layer for `charoface-gui`: live `charoface` IPC
 //! (`Ping`, `ProfileInfo`, `Authenticate`), `/etc/pam.d/*` inspection and atomic
 //! synchronization via `pkexec setup.sh --sync-services`, `journalctl` event parsing,
 //! ONNX model inventory, and privileged profile commits.
@@ -128,7 +128,7 @@ pub trait SystemBackend: Send + Sync {
     fn restart_daemon(&self) -> Result<String, String>;
 }
 
-/// Production Linux implementation talking to `faceunlockd`, `/etc/pam.d/*`, and `journalctl`.
+/// Production Linux implementation talking to `charoface`, `/etc/pam.d/*`, and `journalctl`.
 #[derive(Debug, Clone)]
 pub struct LinuxSystemBackend {
     socket_path: PathBuf,
@@ -336,7 +336,7 @@ impl LinuxSystemBackend {
     fn inspect_profile(&self) -> ProfileSummary {
         let username = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
 
-        // 1. Prefer live `SO_PEERCRED`-verified IPC query to `faceunlockd` (works as non-root UID 1000).
+        // 1. Prefer live `SO_PEERCRED`-verified IPC query to `charoface` (works as non-root UID 1000).
         if let Some(info) = self.query_profile_info_ipc(&username) {
             return info;
         }
@@ -368,7 +368,7 @@ impl LinuxSystemBackend {
         let output = Command::new("journalctl")
             .args([
                 "-u",
-                "faceunlockd",
+                "charoface",
                 "-n",
                 "40",
                 "--no-pager",
@@ -431,7 +431,7 @@ impl SystemBackend for LinuxSystemBackend {
             Ok(s) => s,
             Err(err) => {
                 return LiveAuthOutcome::Failed {
-                    message: format!("Cannot reach faceunlockd ({err})"),
+                    message: format!("Cannot reach charoface ({err})"),
                 };
             }
         };
@@ -627,12 +627,12 @@ impl SystemBackend for LinuxSystemBackend {
 
     fn restart_daemon(&self) -> Result<String, String> {
         let out = Command::new("pkexec")
-            .args(["systemctl", "restart", "faceunlockd"])
+            .args(["systemctl", "restart", "charoface"])
             .output()
             .map_err(|e| format!("Failed to invoke pkexec systemctl: {e}"))?;
 
         if out.status.success() {
-            Ok("Restarted faceunlockd.service.".to_string())
+            Ok("Restarted charoface.service.".to_string())
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if stderr.is_empty() {
@@ -767,7 +767,7 @@ fn update_detected_policy(
     }
 }
 
-/// Computes average cosine similarity and unlock duration (seconds) from `faceunlockd` logs.
+/// Computes average cosine similarity and unlock duration (seconds) from `charoface` logs.
 pub fn parse_journal_metrics(raw: &str) -> (Option<f32>, Option<f32>) {
     let mut sims = Vec::new();
     let mut times_ms = Vec::new();
@@ -823,8 +823,8 @@ mod tests {
     #[test]
     fn parses_journal_average_metrics() {
         let sample = "\
-2026-12-16T14:48:32+07:00 host faceunlockd[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.800 elapsed_ms=1000
-2026-12-16T14:50:12+07:00 host faceunlockd[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.900 elapsed_ms=2000
+2026-12-16T14:48:32+07:00 host charoface[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.800 elapsed_ms=1000
+2026-12-16T14:50:12+07:00 host charoface[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.900 elapsed_ms=2000
 ";
         let (avg_sim, avg_secs) = parse_journal_metrics(sample);
         assert!((avg_sim.unwrap() - 0.85).abs() < 1e-4);

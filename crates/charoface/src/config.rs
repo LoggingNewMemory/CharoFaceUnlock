@@ -42,7 +42,7 @@ impl From<PolicyArg> for LivenessPolicy {
 
 /// CharoFaceUnlock background authentication daemon.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "faceunlockd", version, about)]
+#[command(name = "charoface", version, about)]
 pub struct DaemonCli {
     /// Unix Domain Socket path to listen on.
     #[arg(long, default_value = DEFAULT_SOCKET_PATH)]

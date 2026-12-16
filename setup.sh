@@ -453,7 +453,7 @@ if [[ "${SKIP_INSTALL}" == false ]]; then
         "${ROOT_DIR}/download_model.sh"
     fi
     "${ROOT_DIR}/packaging/install.sh"
-    systemctl restart faceunlockd
+    systemctl restart charoface
 fi
 
 if [[ -z "${MODE}" ]]; then

@@ -2,7 +2,7 @@
 
 Rust-based, low-latency 2D RGB face unlock system for Linux desktops (KDE Plasma `kscreenlocker`, `plasmalogin`, `sddm`, `polkit-1`, and `sudo`).
 
-CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a lightweight C-ABI PAM module (`pam_faceunlock.so`) communicates over a Unix Domain Socket with a persistent systemd daemon (`faceunlockd`) that keeps pre-trained ONNX models loaded in memory and opens the V4L2 webcam only on demand.
+CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a lightweight C-ABI PAM module (`pam_faceunlock.so`) communicates over a Unix Domain Socket with a persistent systemd daemon (`charoface`) that keeps pre-trained ONNX models loaded in memory and opens the V4L2 webcam only on demand.
 
 ## Features
 
@@ -10,7 +10,7 @@ CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a ligh
 - **Zero-bloat PAM module**: `pam_faceunlock.so` links only `libpam`, `libgcc_s`, and `libc` — no ONNX Runtime, OpenCV, or Tokio inside login/lockscreen host processes. Fails open (`PAM_IGNORE`) on timeout, low light, or daemon outage so password fallback always works.
 - **Dual-appearance enrollment (with and without glasses)**: Multi-angle 5-pose enrollment (`Center`, `Up`, `Down`, `Left`, `Right`) gated by a live blink challenge, with optional second-pass enrollment for eyeglasses and glasses-aware blink calibration.
 - **Configurable liveness modes per PAM service**: Switch cleanly between `blink`, `noblink` (hands-free passive MiniFASNet), and `passive-and-blink` using `setup.sh`.
-- **Kernel peer credential verification**: `faceunlockd` verifies callers with `SO_PEERCRED` (`RootOrSelf` by default) so non-root `kscreenlocker_greet` can authenticate only its own UID while blocking cross-user authentication requests.
+- **Kernel peer credential verification**: `charoface` verifies callers with `SO_PEERCRED` (`RootOrSelf` by default) so non-root `kscreenlocker_greet` can authenticate only its own UID while blocking cross-user authentication requests.
 
 ## Architecture
 
@@ -19,9 +19,9 @@ CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a ligh
 | `faceunlock-core` | Shared geometry, Umeyama affine math, L2-normalized embeddings, 468-pt landmarks/EAR, `UserProfile` binary storage (`0600` atomic writes), and IPC protocol. |
 | `faceunlock-vision` | V4L2 MMAP camera capture, YuNet detector, MiniFASNet ensemble (`2.7x` + `4.0x` square crops), MobileFaceNet embedder, MediaPipe FaceMesh, hardened `BlinkVerifier`, and enrollment state machine. |
 | `faceunlock-ctl` | CLI for face enrollment (`enroll`), live local testing (`verify`), profile management (`list`, `remove`), and daemon checks (`ping`, `auth`). |
-| `faceunlockd` | Persistent systemd daemon preloading all ONNX models (~70–100 ms startup), serving `/run/faceunlockd/faceunlockd.sock`, and managing on-demand webcam access. |
+| `charoface` | Persistent systemd daemon preloading all ONNX models (~70–100 ms startup), serving `/run/charoface/charoface.sock`, and managing on-demand webcam access. |
 | `pam-faceunlock` | Minimal `cdylib` (`pam_faceunlock.so`) implementing `pam_sm_authenticate` and `pam_sm_setcred`. |
-| `faceunlock-gui` | Native Rust desktop dashboard (`eframe` / `egui`) matching the Charo Face Unlock design system with live on-demand V4L2 preview, PAM toggles, liveness switcher, and journal events. |
+| `charoface-gui` | Native Rust desktop app (`eframe` / `egui`) with live on-demand V4L2 preview, in-app 5-angle + glasses enrollment, PAM toggles, and liveness mode switcher. |
 
 ## Requirements
 
@@ -40,7 +40,7 @@ cd CharoFaceUnlock
 ./Install.sh
 ```
 
-`Install.sh` downloads and SHA-256 verifies all 5 ONNX models (~19 MB), compiles the Rust workspace in release mode, installs `faceunlockd`, `faceunlock-ctl`, `faceunlock-gui` (with desktop icon/launcher), and `pam_faceunlock.so`, configures Linux-PAM, and offers first-time face enrollment.
+`Install.sh` downloads and SHA-256 verifies all 5 ONNX models (~19 MB), compiles the Rust workspace in release mode, installs `charoface`, `faceunlock-ctl`, `charoface-gui` (with desktop icon/launcher), and `pam_faceunlock.so`, configures Linux-PAM, and offers first-time face enrollment.
 
 *(Run `./Install.sh --skip-pam --skip-enroll` later to rebuild and update installed binaries/daemon without changing `/etc/pam.d/*`.)*
 
@@ -79,7 +79,7 @@ sudo ./setup.sh
 ```
 
 The interactive numbered menu lets you:
-1. Run full setup (verify/download models, install binaries & `pam_faceunlock.so`, start `faceunlockd.service`, and configure PAM).
+1. Run full setup (verify/download models, install binaries & `pam_faceunlock.so`, start `charoface.service`, and configure PAM).
 2. Switch PAM liveness mode (`blink`, `noblink`, `passive-and-blink`) at any time.
 3. Enroll or manage user face profiles.
 4. Cleanly revert all `/etc/pam.d/*` changes from `.charofaceunlock.bak` backups.
@@ -153,7 +153,7 @@ sudo ./setup.sh --skip-install --mode noblink --services kde,polkit-1 -y
 sudo ./setup.sh --remove-pam
 
 # Inspect daemon logs
-journalctl -u faceunlockd -f
+journalctl -u charoface -f
 
 # List enrolled profiles
 sudo faceunlock-ctl list

@@ -28,7 +28,7 @@ use crate::error::CoreError;
 use crate::landmarks::PoseTarget;
 
 /// Default system directory for persisted enrolled user embedding profiles.
-pub const DEFAULT_USERS_DIR: &str = "/var/lib/faceunlockd/users";
+pub const DEFAULT_USERS_DIR: &str = "/var/lib/charoface/users";
 
 const PROFILE_FORMAT_VERSION: u32 = 2;
 

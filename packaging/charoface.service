@@ -1,21 +1,21 @@
 [Unit]
-Description=CharoFaceUnlock 2D Face Unlock Authentication Daemon
+Description=Charo Face Unlock 2D Authentication Daemon
 After=systemd-user-sessions.service
 Before=display-manager.service plasmalogin.service sddm.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/faceunlockd --policy passive-and-blink
+ExecStart=/usr/bin/charoface --policy passive-and-blink
 Restart=on-failure
 RestartSec=2
 User=root
 Group=root
-RuntimeDirectory=faceunlockd
+RuntimeDirectory=charoface
 RuntimeDirectoryMode=0755
-StateDirectory=faceunlockd
+StateDirectory=charoface
 StateDirectoryMode=0700
 ProtectSystem=strict
-ReadWritePaths=/var/lib/faceunlockd /run/faceunlockd
+ReadWritePaths=/var/lib/charoface /run/charoface
 
 [Install]
 WantedBy=multi-user.target

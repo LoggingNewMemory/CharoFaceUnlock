@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
-# Installs binaries, ONNX models, pam_faceunlock.so, and faceunlockd.service.
+# Installs binaries, ONNX models, pam_faceunlock.so, and charoface.service.
 # Does NOT modify /etc/pam.d/* automatically — use sudo ./setup.sh or review packaging/pam.d/* first.
 
 set -euo pipefail
@@ -28,17 +28,39 @@ fi
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASE_DIR="${ROOT_DIR}/target/release"
 
-for artifact in faceunlockd faceunlock-ctl libpam_faceunlock.so; do
+for artifact in charoface faceunlock-ctl libpam_faceunlock.so; do
     if [[ ! -f "${RELEASE_DIR}/${artifact}" ]]; then
         echo "Missing ${RELEASE_DIR}/${artifact}. Run 'cargo build --release --workspace' first." >&2
         exit 1
     fi
 done
 
-install -Dm755 "${RELEASE_DIR}/faceunlockd" /usr/bin/faceunlockd
+# Clean up legacy faceunlockd / faceunlock-gui installation and migrate enrolled user profiles.
+if systemctl list-unit-files faceunlockd.service >/dev/null 2>&1; then
+    systemctl disable --now faceunlockd.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/faceunlockd.service
+fi
+rm -f /usr/bin/faceunlockd /usr/bin/faceunlock-gui
+
+if [[ -d /var/lib/faceunlockd/users ]]; then
+    install -dm700 /var/lib/charoface /var/lib/charoface/users
+    for prof in /var/lib/faceunlockd/users/*.bin; do
+        if [[ -f "${prof}" ]]; then
+            base="$(basename "${prof}")"
+            if [[ ! -f "/var/lib/charoface/users/${base}" ]]; then
+                cp -a "${prof}" "/var/lib/charoface/users/${base}"
+                chmod 600 "/var/lib/charoface/users/${base}"
+                echo "Migrated enrolled profile: ${base} -> /var/lib/charoface/users/${base}"
+            fi
+        fi
+    done
+    rm -rf /var/lib/faceunlockd
+fi
+
+install -Dm755 "${RELEASE_DIR}/charoface" /usr/bin/charoface
 install -Dm755 "${RELEASE_DIR}/faceunlock-ctl" /usr/bin/faceunlock-ctl
-if [[ -f "${RELEASE_DIR}/faceunlock-gui" ]]; then
-    install -Dm755 "${RELEASE_DIR}/faceunlock-gui" /usr/bin/faceunlock-gui
+if [[ -f "${RELEASE_DIR}/charoface-gui" ]]; then
+    install -Dm755 "${RELEASE_DIR}/charoface-gui" /usr/bin/charoface-gui
     install -Dm644 "${ROOT_DIR}/packaging/charofaceunlock.desktop" /usr/share/applications/charofaceunlock.desktop
     if [[ -f "${ROOT_DIR}/Designs/Icon.png" ]]; then
         install -Dm644 "${ROOT_DIR}/Designs/Icon.png" /usr/share/icons/hicolor/512x512/apps/charofaceunlock.png
@@ -81,9 +103,9 @@ if (( missing_models > 0 )); then
 fi
 
 # Install systemd unit and enable daemon.
-install -Dm644 "${ROOT_DIR}/packaging/faceunlockd.service" /etc/systemd/system/faceunlockd.service
+install -Dm644 "${ROOT_DIR}/packaging/charoface.service" /etc/systemd/system/charoface.service
 systemctl daemon-reload
-systemctl enable --now faceunlockd.service
+systemctl enable --now charoface.service
 
 echo ""
 echo "Installed CharoFaceUnlock!"

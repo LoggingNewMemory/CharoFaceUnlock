@@ -6,7 +6,7 @@
 #   policy=passive-and-blink -> MiniFASNet + eye-point blink (layered anti-spoof, recommended)
 #   blink                    -> eye-point blink only (photo-proof, glare-tolerant)
 #   noblink                  -> hands-free passive MiniFASNet only (no blink)
-#   (omit to use faceunlockd's --policy default)
+#   (omit to use charoface's --policy default)
 
 auth       sufficient   pam_faceunlock.so timeout=5000 policy=passive-and-blink
 auth       include      system-local-login

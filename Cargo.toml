@@ -4,9 +4,9 @@ members = [
     "crates/faceunlock-core",
     "crates/faceunlock-vision",
     "crates/faceunlock-ctl",
-    "crates/faceunlockd",
+    "crates/charoface",
     "crates/pam-faceunlock",
-    "crates/faceunlock-gui",
+    "crates/charoface-gui",
 ]
 
 [workspace.package]
@@ -18,7 +18,7 @@ authors = ["Kana Wesley Yamada"]
 [workspace.dependencies]
 faceunlock-core = { path = "crates/faceunlock-core" }
 faceunlock-vision = { path = "crates/faceunlock-vision" }
-faceunlockd = { path = "crates/faceunlockd" }
+charoface = { path = "crates/charoface" }
 
 bincode = "1.3"
 clap = { version = "4.6", features = ["derive"] }

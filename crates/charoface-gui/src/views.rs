@@ -1081,7 +1081,7 @@ fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_page_title(
         ui,
         "Daemon & Models",
-        "Inspect faceunlockd IPC status and ONNX Runtime model weights.",
+        "Inspect charoface IPC status and ONNX Runtime model weights.",
     );
     render_banner_if_any(app, ui);
     ui.add_space(14.0);

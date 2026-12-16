@@ -39,7 +39,7 @@ pub struct Cli {
     #[arg(long, global = true, default_value = "/dev/video0")]
     pub device: PathBuf,
 
-    /// Unix Domain Socket path for communicating with `faceunlockd`.
+    /// Unix Domain Socket path for communicating with `charoface`.
     #[arg(long, global = true, default_value = DEFAULT_SOCKET_PATH)]
     pub socket: PathBuf,
 
@@ -152,10 +152,10 @@ pub enum Command {
         glasses: bool,
     },
 
-    /// Ping the running `faceunlockd` daemon over its Unix Domain Socket.
+    /// Ping the running `charoface` daemon over its Unix Domain Socket.
     Ping,
 
-    /// Import a serialized appearance batch captured by `faceunlock-gui` into the user's profile.
+    /// Import a serialized appearance batch captured by `charoface-gui` into the user's profile.
     ImportAppearance {
         /// Linux username to update.
         username: String,
@@ -169,7 +169,7 @@ pub enum Command {
         glasses: bool,
     },
 
-    /// Request live authentication from the running `faceunlockd` daemon over IPC.
+    /// Request live authentication from the running `charoface` daemon over IPC.
     Auth {
         /// Enrolled username to authenticate.
         username: String,
@@ -178,7 +178,7 @@ pub enum Command {
         #[arg(long, value_enum)]
         policy: Option<PolicyArg>,
 
-        /// Timeout in milliseconds passed to `faceunlockd` (default: 5000).
+        /// Timeout in milliseconds passed to `charoface` (default: 5000).
         #[arg(long, default_value_t = 5000)]
         timeout_ms: u64,
     },

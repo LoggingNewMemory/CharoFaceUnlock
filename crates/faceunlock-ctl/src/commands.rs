@@ -548,7 +548,7 @@ pub fn run_ping(socket_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     match resp {
         IpcResponse::Pong { version } => {
             println!(
-                "faceunlockd is alive (version {version}) at {}",
+                "charoface is alive (version {version}) at {}",
                 socket_path.display()
             );
             Ok(())

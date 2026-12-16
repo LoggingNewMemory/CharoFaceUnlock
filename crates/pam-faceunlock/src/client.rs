@@ -37,7 +37,7 @@ pub trait DaemonClient {
     fn authenticate(&self, username: &str) -> PamAuthDecision;
 }
 
-/// Synchronous Unix Domain Socket client communicating with `faceunlockd`.
+/// Synchronous Unix Domain Socket client communicating with `charoface`.
 ///
 /// Holds zero ML, camera, or async-runtime state so `pam_faceunlock.so` stays tiny and crash-safe.
 pub struct UnixSocketDaemonClient {

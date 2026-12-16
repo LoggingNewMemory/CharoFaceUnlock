@@ -1,18 +1,23 @@
 [package]
-name = "faceunlock-gui"
+name = "charoface"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lib]
+name = "charoface"
+path = "src/lib.rs"
+
 [[bin]]
-name = "faceunlock-gui"
+name = "charoface"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "wayland", "x11"] }
+clap.workspace = true
 faceunlock-core.workspace = true
 faceunlock-vision.workspace = true
-image.workspace = true
 libc.workspace = true
-wuff = "0.2"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
