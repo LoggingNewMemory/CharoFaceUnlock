@@ -2,7 +2,7 @@
 Type=Application
 Name=CharoFaceUnlock
 GenericName=Face Unlock Settings
-Comment=Manage Linux 2D RGB face unlock, liveness policies, and PAM services
+Comment=Rust based Face Unlock for Linux
 Exec=/usr/bin/faceunlock-gui
 Icon=preferences-desktop-user-password
 Terminal=false
