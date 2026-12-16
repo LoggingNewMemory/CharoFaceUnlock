@@ -13,5 +13,6 @@ path = "src/main.rs"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "wayland", "x11"] }
 faceunlock-core.workspace = true
 faceunlock-vision.workspace = true
+image.workspace = true
 libc.workspace = true
 wuff = "0.2"

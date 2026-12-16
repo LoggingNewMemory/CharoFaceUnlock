@@ -40,6 +40,12 @@ install -Dm755 "${RELEASE_DIR}/faceunlock-ctl" /usr/bin/faceunlock-ctl
 if [[ -f "${RELEASE_DIR}/faceunlock-gui" ]]; then
     install -Dm755 "${RELEASE_DIR}/faceunlock-gui" /usr/bin/faceunlock-gui
     install -Dm644 "${ROOT_DIR}/packaging/charofaceunlock.desktop" /usr/share/applications/charofaceunlock.desktop
+    if [[ -f "${ROOT_DIR}/Designs/Icon.png" ]]; then
+        install -Dm644 "${ROOT_DIR}/Designs/Icon.png" /usr/share/icons/hicolor/512x512/apps/charofaceunlock.png
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+        fi
+    fi
 fi
 install -Dm755 "${ROOT_DIR}/setup.sh" /usr/share/faceunlock/setup.sh
 

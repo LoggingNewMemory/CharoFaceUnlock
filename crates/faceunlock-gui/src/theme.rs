@@ -21,13 +21,43 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
-    Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Margin, Pos2, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 const GOOGLE_SANS_REGULAR_WOFF2: &[u8] =
     include_bytes!("../assets/fonts/GoogleSansFlex-Regular.woff2");
 const GOOGLE_SANS_SEMIBOLD_WOFF2: &[u8] =
     include_bytes!("../assets/fonts/GoogleSansFlex-SemiBold.woff2");
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../Designs/Icon.png");
+
+/// Decodes the bundled `Designs/Icon.png` into raw RGBA bytes `(rgba, width, height)`.
+pub fn decode_app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
+}
+
+/// Builds an `egui::IconData` for the native window / taskbar icon.
+pub fn load_window_icon() -> Option<egui::IconData> {
+    let (rgba, width, height) = decode_app_icon_rgba()?;
+    Some(egui::IconData {
+        rgba,
+        width,
+        height,
+    })
+}
+
+/// Loads the bundled app icon as an `egui::TextureHandle` for the sidebar header.
+pub fn load_brand_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let (rgba, width, height) = decode_app_icon_rgba()?;
+    let color_image =
+        egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+    Some(ctx.load_texture(
+        "charo_brand_icon",
+        color_image,
+        egui::TextureOptions::LINEAR,
+    ))
+}
 
 const FONT_REGULAR_KEY: &str = "google_sans_regular";
 const FONT_SEMIBOLD_KEY: &str = "google_sans_semibold";
@@ -434,56 +464,6 @@ pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
     response
 }
 
-/// Draws the minimalist espresso+gold face-scan brand emblem inside a rounded square.
-pub fn brand_emblem(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(10), Palette::PRIMARY);
-    let c = rect.center();
-    let stroke = Stroke::new(1.5, Palette::GOLD_TINT);
-    p.circle_stroke(c, 9.0, stroke);
-    p.circle_filled(
-        Pos2::new(c.x - 3.2, c.y - 1.5),
-        1.3,
-        Palette::GOLD_HIGHLIGHT,
-    );
-    p.circle_filled(
-        Pos2::new(c.x + 3.2, c.y - 1.5),
-        1.3,
-        Palette::GOLD_HIGHLIGHT,
-    );
-    // Subtle corner brackets
-    let br = Rect::from_center_size(c, Vec2::splat(22.0));
-    let k = 4.0;
-    let bstroke = Stroke::new(1.3, Palette::GOLD_HIGHLIGHT);
-    p.line_segment([br.left_top(), Pos2::new(br.left() + k, br.top())], bstroke);
-    p.line_segment([br.left_top(), Pos2::new(br.left(), br.top() + k)], bstroke);
-    p.line_segment(
-        [br.right_top(), Pos2::new(br.right() - k, br.top())],
-        bstroke,
-    );
-    p.line_segment(
-        [br.right_top(), Pos2::new(br.right(), br.top() + k)],
-        bstroke,
-    );
-    p.line_segment(
-        [br.left_bottom(), Pos2::new(br.left() + k, br.bottom())],
-        bstroke,
-    );
-    p.line_segment(
-        [br.left_bottom(), Pos2::new(br.left(), br.bottom() - k)],
-        bstroke,
-    );
-    p.line_segment(
-        [br.right_bottom(), Pos2::new(br.right() - k, br.bottom())],
-        bstroke,
-    );
-    p.line_segment(
-        [br.right_bottom(), Pos2::new(br.right(), br.bottom() - k)],
-        bstroke,
-    );
-}
-
 /// Draws a subtle warm divider line across available width.
 pub fn soft_divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
@@ -519,5 +499,13 @@ mod tests {
                 "unexpected SFNT header: {sig:?}"
             );
         }
+    }
+
+    #[test]
+    fn bundled_app_icon_decodes_to_rgba() {
+        let (rgba, w, h) = decode_app_icon_rgba().expect("valid embedded Designs/Icon.png");
+        assert_eq!(w, 512);
+        assert_eq!(h, 512);
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
     }
 }

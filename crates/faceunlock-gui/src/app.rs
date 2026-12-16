@@ -20,12 +20,14 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use eframe::egui::{self, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, Color32, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use faceunlock_core::AuthPolicy;
 
 use crate::camera_preview::{CameraPreviewController, PreviewSample};
 use crate::system::{ActionResult, LiveAuthOutcome, SystemBackend, SystemSnapshot};
-use crate::theme::{Palette, PillTone, apply_theme, brand_emblem, font_semibold, nav_item};
+use crate::theme::{
+    Palette, PillTone, apply_theme, font_semibold, load_brand_icon_texture, nav_item,
+};
 use crate::views::render_active_page;
 
 /// Active left-rail navigation section.
@@ -63,6 +65,7 @@ pub struct CharoGuiApp {
     pub camera: CameraPreviewController,
     pub latest_preview: Option<PreviewSample>,
     pub preview_texture: Option<egui::TextureHandle>,
+    brand_icon: Option<egui::TextureHandle>,
     tx: Sender<ActionResult>,
     rx: Receiver<ActionResult>,
     pending_commands: Vec<AppCommand>,
@@ -71,6 +74,7 @@ pub struct CharoGuiApp {
 impl CharoGuiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, backend: Arc<dyn SystemBackend>) -> Self {
         apply_theme(&cc.egui_ctx);
+        let brand_icon = load_brand_icon_texture(&cc.egui_ctx);
 
         let snapshot = backend.collect_snapshot();
         let selected_policy = snapshot.active_policy;
@@ -91,6 +95,7 @@ impl CharoGuiApp {
             camera: CameraPreviewController::default(),
             latest_preview: None,
             preview_texture: None,
+            brand_icon,
             tx,
             rx,
             pending_commands: Vec::new(),
@@ -288,10 +293,18 @@ impl CharoGuiApp {
                     .inner_margin(Margin::symmetric(16, 18)),
             )
             .show(ui, |ui| {
-                // Brand header (matches Stitch "Dashboard" clean rail)
+                // Brand header (matches Stitch "Dashboard" clean rail with Designs/Icon.png)
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    brand_emblem(ui);
+                    if let Some(ref icon_tex) = self.brand_icon {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                        ui.painter().image(
+                            icon_tex.id(),
+                            rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
                     ui.label(
                         RichText::new("CharoFaceUnlock")
                             .font(font_semibold(16.0))

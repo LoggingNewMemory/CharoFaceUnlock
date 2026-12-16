@@ -6,5 +6,6 @@ local_users/
 *.bin
 *.bak
 *.png
+!Designs/Icon.png
 *.jpg
 

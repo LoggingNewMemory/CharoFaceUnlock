@@ -26,13 +26,20 @@ use eframe::egui;
 
 use crate::app::CharoGuiApp;
 use crate::system::LinuxSystemBackend;
+use crate::theme::load_window_icon;
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("CharoFaceUnlock")
+        .with_app_id("charofaceunlock")
+        .with_inner_size([1180.0, 720.0])
+        .with_min_inner_size([920.0, 560.0]);
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("CharoFaceUnlock")
-            .with_inner_size([1180.0, 720.0])
-            .with_min_inner_size([920.0, 560.0]),
+        viewport,
         ..Default::default()
     };
 
