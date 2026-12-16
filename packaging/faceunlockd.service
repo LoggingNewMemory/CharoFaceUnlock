@@ -1,6 +1,7 @@
 [Unit]
 Description=CharoFaceUnlock 2D Face Unlock Authentication Daemon
 After=systemd-user-sessions.service
+Before=display-manager.service plasmalogin.service sddm.service
 
 [Service]
 Type=simple
