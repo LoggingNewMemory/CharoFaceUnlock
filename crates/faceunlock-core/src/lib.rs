@@ -14,10 +14,12 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+pub mod embedding;
 pub mod error;
 pub mod geometry;
 pub mod math;
 
+pub use embedding::{EMBEDDING_DIM, Embedding};
 pub use error::CoreError;
 pub use geometry::{BoundingBox, FaceDetection, FaceLandmarks5, Point2D};
 pub use math::{ARCFACE_REF_112, Affine2x3, cosine_similarity, l2_normalize};

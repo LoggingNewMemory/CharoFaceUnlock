@@ -14,10 +14,100 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use faceunlock_core::FaceDetection;
+use faceunlock_core::{BoundingBox, Embedding, FaceDetection};
 
 use crate::error::VisionError;
 use crate::frame::Frame;
+
+/// Softmax anti-spoofing class probabilities `[Print, Real, Replay]` from MiniFASNet.
+///
+/// Invariant: probabilities are finite values in `[0.0, 1.0]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LivenessScore {
+    print: f32,
+    real: f32,
+    replay: f32,
+}
+
+impl LivenessScore {
+    /// Applies a numerically stable softmax to 3 raw logits `[print, real, replay]`.
+    pub fn from_logits(logits: [f32; 3]) -> Result<Self, VisionError> {
+        if !logits.iter().all(|v| v.is_finite()) {
+            return Err(VisionError::ModelIo(format!(
+                "non-finite MiniFASNet logits: {logits:?}"
+            )));
+        }
+        let max_logit = logits[0].max(logits[1]).max(logits[2]);
+        let e0 = (logits[0] - max_logit).exp();
+        let e1 = (logits[1] - max_logit).exp();
+        let e2 = (logits[2] - max_logit).exp();
+        let sum = e0 + e1 + e2;
+
+        Ok(Self {
+            print: e0 / sum,
+            real: e1 / sum,
+            replay: e2 / sum,
+        })
+    }
+
+    /// Constructs a [`LivenessScore`] from validated probabilities in `[0.0, 1.0]`.
+    pub fn from_probabilities(print: f32, real: f32, replay: f32) -> Result<Self, VisionError> {
+        for (name, val) in [("print", print), ("real", real), ("replay", replay)] {
+            if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                return Err(VisionError::ModelIo(format!(
+                    "invalid liveness probability for {name}: {val}"
+                )));
+            }
+        }
+        Ok(Self {
+            print,
+            real,
+            replay,
+        })
+    }
+
+    /// Averages multiple model predictions into a single ensemble [`LivenessScore`].
+    pub fn average(scores: &[Self]) -> Result<Self, VisionError> {
+        if scores.is_empty() {
+            return Err(VisionError::ModelIo(
+                "cannot average an empty list of liveness scores".into(),
+            ));
+        }
+        let n = scores.len() as f32;
+        let (mut p, mut r, mut rep) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for s in scores {
+            p += s.print;
+            r += s.real;
+            rep += s.replay;
+        }
+        Ok(Self {
+            print: p / n,
+            real: r / n,
+            replay: rep / n,
+        })
+    }
+
+    /// Returns `true` if the `Real` probability meets or exceeds `threshold`.
+    #[inline]
+    pub fn is_live(&self, threshold: f32) -> bool {
+        self.real >= threshold
+    }
+
+    #[inline]
+    pub fn print_probability(&self) -> f32 {
+        self.print
+    }
+
+    #[inline]
+    pub fn real_probability(&self) -> f32 {
+        self.real
+    }
+
+    #[inline]
+    pub fn replay_probability(&self) -> f32 {
+        self.replay
+    }
+}
 
 /// Abstraction over any live or synthetic RGB frame producer (e.g., V4L2 webcam, mock source).
 pub trait FrameSource {
@@ -42,5 +132,35 @@ pub trait FaceDetector {
                 .partial_cmp(&b.bbox.area())
                 .unwrap_or(std::cmp::Ordering::Equal)
         }))
+    }
+}
+
+/// Abstraction over any anti-spoofing / liveness model or ensemble.
+pub trait LivenessDetector {
+    /// Evaluates whether the face within `bbox` in `frame` is live or spoofed.
+    fn assess(&mut self, frame: &Frame, bbox: &BoundingBox) -> Result<LivenessScore, VisionError>;
+}
+
+/// Abstraction over any aligned-face identity feature extractor (e.g., MobileFaceNet).
+pub trait FaceEmbedder {
+    /// Extracts a unit-normalized identity [`Embedding`] from an aligned `112x112` RGB face.
+    fn extract(&mut self, aligned_face: &Frame) -> Result<Embedding, VisionError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn liveness_softmax_and_ensemble_average() {
+        let a = LivenessScore::from_logits([-2.0, 4.0, -1.0]).unwrap();
+        let sum = a.print_probability() + a.real_probability() + a.replay_probability();
+        assert!((sum - 1.0).abs() < 1e-6);
+        assert!(a.is_live(0.85));
+
+        let b = LivenessScore::from_probabilities(0.1, 0.8, 0.1).unwrap();
+        let avg = LivenessScore::average(&[a, b]).unwrap();
+        let expected_real = (a.real_probability() + 0.8) * 0.5;
+        assert!((avg.real_probability() - expected_real).abs() < 1e-6);
     }
 }

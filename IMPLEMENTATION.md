@@ -252,7 +252,7 @@ Add `pam_faceunlock.so` as `sufficient` at the top of the `auth` stack so passwo
 
 * \[x\] **Phase 1 (Vision Core):** Implement V4L2 frame capture + YuNet detection + Umeyama 5-point affine alignment in `faceunlock-vision`.
 
-* \[ \] **Phase 2 (Anti-Spoof & Recognition):** Integrate MiniFASNetV2/V1SE ensemble and MobileFaceNet ONNX inference via `ort`.
+* \[x\] **Phase 2 (Anti-Spoof & Recognition):** Integrate MiniFASNetV2/V1SE ensemble and MobileFaceNet ONNX inference via `ort`.
 
 * \[ \] **Phase 3 (Enrollment CLI):** Build `faceunlock-ctl` with EAR blink detection and 4-direction head pose state machine.
 

@@ -18,6 +18,9 @@ pub mod align;
 pub mod camera;
 pub mod error;
 pub mod frame;
+pub mod liveness;
+pub mod pipeline;
+pub mod recognition;
 pub mod runtime;
 pub mod traits;
 pub mod yunet;
@@ -26,6 +29,12 @@ pub use align::{ARCFACE_IMAGE_SIZE, align_face_112, warp_affine_bilinear};
 pub use camera::{CameraConfig, V4lCamera};
 pub use error::VisionError;
 pub use frame::Frame;
+pub use liveness::{
+    MINIFASNET_INPUT_SIZE, MINIFASNET_V1SE_SCALE, MINIFASNET_V2_SCALE, MiniFasNetConfig,
+    MiniFasNetEnsemble, MiniFasNetModel,
+};
+pub use pipeline::{AuthPipeline, AuthPipelineConfig, FrameAuthOutcome};
+pub use recognition::{MobileFaceNetConfig, MobileFaceNetEmbedder};
 pub use runtime::{InferenceConfig, OptimizationLevel};
-pub use traits::{FaceDetector, FrameSource};
+pub use traits::{FaceDetector, FaceEmbedder, FrameSource, LivenessDetector, LivenessScore};
 pub use yunet::{YuNetConfig, YuNetDetector};
