@@ -1,0 +1,10 @@
+#%PAM-1.0
+# Sample PAM snippet for SDDM Display Manager (/etc/pam.d/sddm)
+# Add the `pam_faceunlock.so` line at the top of the existing `auth` stack
+# so password fallback remains seamless.
+
+auth       sufficient   pam_faceunlock.so timeout=5000
+auth       include      system-login
+account    include      system-login
+password   include      system-login
+session    include      system-login

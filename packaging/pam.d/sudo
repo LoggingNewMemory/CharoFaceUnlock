@@ -1,0 +1,8 @@
+#%PAM-1.0
+# Sample PAM snippet for sudo (/etc/pam.d/sudo)
+# Add the `pam_faceunlock.so` line at the top of the existing `auth` stack.
+
+auth       sufficient   pam_faceunlock.so timeout=5000
+auth       include      system-auth
+account    include      system-auth
+session    include      system-auth

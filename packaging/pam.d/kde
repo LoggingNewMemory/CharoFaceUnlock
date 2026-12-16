@@ -1,0 +1,9 @@
+#%PAM-1.0
+# Sample PAM configuration for KDE Screen Locker (/etc/pam.d/kde)
+# Always keep an active root TTY session open when editing /etc/pam.d/* files.
+
+auth       sufficient   pam_faceunlock.so timeout=5000
+auth       include      system-login
+account    include      system-login
+password   include      system-login
+session    include      system-login

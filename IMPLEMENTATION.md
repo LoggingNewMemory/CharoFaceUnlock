@@ -258,4 +258,4 @@ Add `pam_faceunlock.so` as `sufficient` at the top of the `auth` stack so passwo
 
 * \[x\] **Phase 4 (Daemon & IPC):** Build `faceunlockd` with Unix Domain Socket server, `SO_PEERCRED` verification, and `/var/lib/faceunlockd` storage.
 
-* \[ \] **Phase 5 (PAM Integration):** Compile `pam_faceunlock.so` and validate against `pamtester`, `kscreenlocker`, and `sddm` on KDE Plasma.
+* \[x\] **Phase 5 (PAM Integration):** Compile `pam_faceunlock.so` and validate against `pamtester`, `kscreenlocker`, and `sddm` on KDE Plasma.

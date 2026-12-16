@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# CharoFaceUnlock - Rust based Face Unlock for Linux
+# Copyright (C) 2026 Kana Wesley Yamada
+#
+# Installs binaries, ONNX models, pam_faceunlock.so, and faceunlockd.service.
+# Does NOT modify /etc/pam.d/* automatically — review packaging/pam.d/* first!
+
+set -euo pipefail
+
+if [[ "${EUID}" -ne 0 ]]; then
+    echo "Please run as root: sudo ./packaging/install.sh" >&2
+    exit 1
+fi
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RELEASE_DIR="${ROOT_DIR}/target/release"
+
+for artifact in faceunlockd faceunlock-ctl libpam_faceunlock.so; do
+    if [[ ! -f "${RELEASE_DIR}/${artifact}" ]]; then
+        echo "Missing ${RELEASE_DIR}/${artifact}. Run 'cargo build --release --workspace' first." >&2
+        exit 1
+    fi
+done
+
+install -Dm755 "${RELEASE_DIR}/faceunlockd" /usr/bin/faceunlockd
+install -Dm755 "${RELEASE_DIR}/faceunlock-ctl" /usr/bin/faceunlock-ctl
+
+# Install bundled ONNX Runtime shared library if present next to release binaries.
+if [[ -f "${RELEASE_DIR}/libonnxruntime.so" ]]; then
+    install -Dm755 "${RELEASE_DIR}/libonnxruntime.so" /usr/lib/libonnxruntime.so
+    ldconfig
+fi
+
+# Install PAM shared object (Arch/Fedora: /usr/lib/security, Debian/Ubuntu: /usr/lib/x86_64-linux-gnu/security).
+PAM_DIR="/usr/lib/security"
+if [[ -d /usr/lib/x86_64-linux-gnu/security && ! -d /usr/lib/security ]]; then
+    PAM_DIR="/usr/lib/x86_64-linux-gnu/security"
+fi
+install -Dm755 "${RELEASE_DIR}/libpam_faceunlock.so" "${PAM_DIR}/pam_faceunlock.so"
+
+# Install ONNX models to /usr/share/faceunlock/models/.
+install -dm755 /usr/share/faceunlock/models
+for model in yunet.onnx minifasnet_v2.onnx minifasnet_v1se.onnx mobilefacenet.onnx facemesh.onnx; do
+    if [[ -f "${ROOT_DIR}/models/${model}" ]]; then
+        install -Dm644 "${ROOT_DIR}/models/${model}" "/usr/share/faceunlock/models/${model}"
+    else
+        echo "Warning: models/${model} not found; copy it to /usr/share/faceunlock/models/ before starting faceunlockd." >&2
+    fi
+done
+
+# Install systemd unit and enable daemon.
+install -Dm644 "${ROOT_DIR}/packaging/faceunlockd.service" /etc/systemd/system/faceunlockd.service
+systemctl daemon-reload
+systemctl enable --now faceunlockd.service
+
+echo ""
+echo "Installed CharoFaceUnlock!"
+echo "Next steps:"
+echo "  1. Enroll your face:    sudo faceunlock-ctl enroll \$SUDO_USER"
+echo "  2. Verify daemon IPC:   sudo faceunlock-ctl ping && sudo faceunlock-ctl auth \$SUDO_USER"
+echo "  3. Review packaging/pam.d/{kde,sddm,sudo} and add 'auth sufficient pam_faceunlock.so timeout=5000'"
+echo "     (Keep an active root TTY open while testing /etc/pam.d/* changes!)"

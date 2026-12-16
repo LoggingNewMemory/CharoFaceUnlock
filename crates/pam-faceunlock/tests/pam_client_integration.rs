@@ -1,0 +1,106 @@
+// CharoFaceUnlock - Rust based Face Unlock for Linux
+// Copyright (C) 2026 Kana Wesley Yamada
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+use std::sync::Arc;
+
+use faceunlock_core::{AuthFailureReason, AuthRequest, IpcResponse};
+use faceunlockd::{Authenticator, DaemonServer, PeerAuthPolicy};
+use pam_faceunlock::client::{DaemonClient, PamAuthDecision, UnixSocketDaemonClient};
+use pam_faceunlock::config::PamModuleConfig;
+use tokio::sync::oneshot;
+
+struct StubAuth;
+
+impl Authenticator for StubAuth {
+    fn authenticate(&self, request: &AuthRequest) -> IpcResponse {
+        match request.username() {
+            "yamada" => IpcResponse::AuthSuccess {
+                username: "yamada".into(),
+                similarity: 0.93,
+                elapsed_ms: 210,
+            },
+            "spoofed" => IpcResponse::AuthFailed {
+                reason: AuthFailureReason::SpoofDetected,
+            },
+            "dark" => IpcResponse::AuthFailed {
+                reason: AuthFailureReason::LowLight,
+            },
+            _ => IpcResponse::AuthFailed {
+                reason: AuthFailureReason::UserNotEnrolled,
+            },
+        }
+    }
+}
+
+#[tokio::test]
+async fn pam_client_handles_allow_fallback_and_missing_daemon() {
+    let sock_path = std::env::temp_dir().join(format!(
+        "charo_pam_integration_{}.sock",
+        std::process::id()
+    ));
+
+    // When daemon is not running, PAM client must cleanly fall back (never panic/block).
+    let offline_cfg = PamModuleConfig {
+        socket_path: sock_path.clone(),
+        timeout_ms: 2000,
+        quiet: false,
+    };
+    let offline_client = UnixSocketDaemonClient::new(offline_cfg.clone());
+    assert_eq!(
+        offline_client.authenticate("yamada"),
+        PamAuthDecision::Fallback { message: None }
+    );
+
+    // Start live daemon over Unix Domain Socket.
+    let server = DaemonServer::bind(&sock_path, PeerAuthPolicy::AllowAnyLocal, Arc::new(StubAuth))
+        .expect("bind test daemon socket");
+    let (tx, rx) = oneshot::channel::<()>();
+    let srv_task = tokio::spawn(async move {
+        server
+            .serve_until(async {
+                let _ = rx.await;
+            })
+            .await
+            .expect("server stopped cleanly");
+    });
+
+    let cfg = offline_cfg;
+    let outcomes = tokio::task::spawn_blocking(move || {
+        let client = UnixSocketDaemonClient::new(cfg);
+        (
+            client.authenticate("yamada"),
+            client.authenticate("spoofed"),
+            client.authenticate("dark"),
+            client.authenticate("unknown_user"),
+        )
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(outcomes.0, PamAuthDecision::Allow);
+    assert!(matches!(
+        outcomes.1,
+        PamAuthDecision::Fallback { message: Some(_) }
+    ));
+    assert!(matches!(
+        outcomes.2,
+        PamAuthDecision::Fallback { message: Some(_) }
+    ));
+    assert_eq!(outcomes.3, PamAuthDecision::Fallback { message: None });
+
+    let _ = tx.send(());
+    srv_task.await.unwrap();
+}
