@@ -422,7 +422,7 @@ impl CharoGuiApp {
                         );
                     }
                     ui.label(
-                        RichText::new("CharoFaceUnlock")
+                        RichText::new("Charo Face Unlock")
                             .font(font_semibold(16.0))
                             .color(Palette::PRIMARY_DARK),
                     );

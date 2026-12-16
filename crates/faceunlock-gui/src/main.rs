@@ -30,7 +30,7 @@ use crate::theme::load_window_icon;
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("CharoFaceUnlock")
+        .with_title("Charo Face Unlock")
         .with_app_id("charofaceunlock")
         .with_inner_size([1180.0, 720.0])
         .with_min_inner_size([920.0, 560.0]);
@@ -45,7 +45,7 @@ fn main() -> eframe::Result<()> {
 
     let backend = Arc::new(LinuxSystemBackend::new());
     eframe::run_native(
-        "CharoFaceUnlock",
+        "Charo Face Unlock",
         options,
         Box::new(move |cc| Ok(Box::new(CharoGuiApp::new(cc, backend)))),
     )

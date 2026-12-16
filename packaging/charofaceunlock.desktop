@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=CharoFaceUnlock
+Name=Charo Face Unlock
 GenericName=Face Unlock Settings
 Comment=Rust based Face Unlock for Linux
 Exec=/usr/bin/faceunlock-gui
