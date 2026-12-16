@@ -14,10 +14,14 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Linux system integration layer for `faceunlock-gui`: daemon IPC, `/etc/pam.d/*`
-//! inspection, `journalctl` event parsing, ONNX model inventory, and privileged actions.
+//! Linux system integration layer for `faceunlock-gui`: live `faceunlockd` IPC
+//! (`Ping`, `ProfileInfo`, `Authenticate`), `/etc/pam.d/*` inspection and atomic
+//! synchronization via `pkexec setup.sh --sync-services`, `journalctl` event parsing,
+//! ONNX model inventory, and privileged profile commits.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,8 +29,8 @@ use std::time::Duration;
 
 use faceunlock_core::{
     Appearance, AuthFailureReason, AuthPolicy, AuthRequest, BinaryFileProfileStore,
-    DEFAULT_SOCKET_PATH, DEFAULT_USERS_DIR, IpcRequest, IpcResponse, ProfileStore, read_message,
-    write_message,
+    DEFAULT_SOCKET_PATH, DEFAULT_USERS_DIR, EnrolledEmbedding, IpcRequest, IpcResponse,
+    ProfileStore, encode_enrolled_batch, read_message, write_message,
 };
 
 const SYSTEM_MODELS_DIR: &str = "/usr/share/faceunlock/models";
@@ -76,7 +80,7 @@ pub struct ModelStatus {
     pub size_bytes: u64,
 }
 
-/// Snapshot of local profile enrollment metadata.
+/// Snapshot of local profile enrollment metadata queried via `SO_PEERCRED`-verified IPC.
 #[derive(Debug, Clone)]
 pub struct ProfileSummary {
     pub username: String,
@@ -86,13 +90,14 @@ pub struct ProfileSummary {
     pub standard_vectors: usize,
     pub glasses_vectors: usize,
     pub total_vectors: usize,
-    pub readable_from_user: bool,
+    pub created_unix_secs: Option<u64>,
 }
 
 /// Complete read-only snapshot rendered by the GUI.
 #[derive(Debug, Clone)]
 pub struct SystemSnapshot {
     pub daemon_online: bool,
+    pub daemon_version: Option<String>,
     pub daemon_ping_ms: Option<u64>,
     pub active_policy: AuthPolicy,
     pub pam_timeout_ms: u64,
@@ -121,8 +126,7 @@ pub enum LiveAuthOutcome {
 pub enum ActionResult {
     Snapshot(Box<SystemSnapshot>),
     LiveAuth(LiveAuthOutcome),
-    PamApplied(Result<String, String>),
-    EnrollLaunched(Result<String, String>),
+    CommandFeedback(Result<String, String>),
 }
 
 /// Contract for querying and controlling the local CharoFaceUnlock installation.
@@ -137,7 +141,14 @@ pub trait SystemBackend: Send + Sync {
         services: &[String],
     ) -> Result<String, String>;
     fn remove_all_pam(&self) -> Result<String, String>;
-    fn launch_enrollment(&self, username: &str, glasses_only: bool) -> Result<String, String>;
+    fn commit_enrolled_appearance(
+        &self,
+        username: &str,
+        appearance: Appearance,
+        entries: &[EnrolledEmbedding],
+    ) -> Result<String, String>;
+    fn remove_profile(&self, username: &str, glasses_only: bool) -> Result<String, String>;
+    fn restart_daemon(&self) -> Result<String, String>;
 }
 
 /// Production Linux implementation talking to `faceunlockd`, `/etc/pam.d/*`, and `journalctl`.
@@ -147,6 +158,7 @@ pub struct LinuxSystemBackend {
     pam_dir: PathBuf,
     vendor_pam_dir: PathBuf,
     setup_script: Option<PathBuf>,
+    ctl_binary: PathBuf,
 }
 
 impl Default for LinuxSystemBackend {
@@ -162,22 +174,60 @@ impl LinuxSystemBackend {
             pam_dir: PathBuf::from("/etc/pam.d"),
             vendor_pam_dir: PathBuf::from("/usr/lib/pam.d"),
             setup_script: locate_setup_script(),
+            ctl_binary: locate_ctl_binary(),
         }
     }
 
-    fn ping_daemon(&self) -> (bool, Option<u64>) {
+    fn ping_daemon(&self) -> (bool, Option<String>, Option<u64>) {
         let start = std::time::Instant::now();
         let Ok(mut stream) = UnixStream::connect(&self.socket_path) else {
-            return (false, None);
+            return (false, None, None);
         };
         let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
         if write_message(&mut stream, &IpcRequest::Ping).is_err() {
-            return (false, None);
+            return (false, None, None);
         }
         match read_message::<_, IpcResponse>(&mut stream) {
-            Ok(IpcResponse::Pong { .. }) => (true, Some(start.elapsed().as_millis() as u64)),
-            _ => (false, None),
+            Ok(IpcResponse::Pong { version }) => (
+                true,
+                Some(version),
+                Some(start.elapsed().as_millis() as u64),
+            ),
+            _ => (false, None, None),
+        }
+    }
+
+    fn query_profile_info_ipc(&self, username: &str) -> Option<ProfileSummary> {
+        let mut stream = UnixStream::connect(&self.socket_path).ok()?;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+        write_message(
+            &mut stream,
+            &IpcRequest::ProfileInfo {
+                username: username.to_owned(),
+            },
+        )
+        .ok()?;
+        match read_message::<_, IpcResponse>(&mut stream).ok()? {
+            IpcResponse::ProfileInfo {
+                username,
+                enrolled,
+                standard_vectors,
+                glasses_vectors,
+                total_vectors,
+                created_unix_secs,
+            } => Some(ProfileSummary {
+                uid: unsafe { libc::geteuid() },
+                profile_path: PathBuf::from(DEFAULT_USERS_DIR).join(format!("{username}.bin")),
+                username,
+                profile_exists: enrolled,
+                standard_vectors,
+                glasses_vectors,
+                total_vectors,
+                created_unix_secs,
+            }),
+            _ => None,
         }
     }
 
@@ -206,7 +256,7 @@ impl LinuxSystemBackend {
             update_detected_policy(line, &mut detected_policy, &mut detected_timeout);
         }
 
-        // 3. Display Manager (prefer plasmalogin or sddm depending on what's installed)
+        // 3. Display Manager (prefer sddm if installed, otherwise plasmalogin)
         let dm_id = if self.service_available("sddm") {
             "sddm"
         } else {
@@ -310,38 +360,38 @@ impl LinuxSystemBackend {
 
     fn inspect_profile(&self) -> ProfileSummary {
         let username = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+
+        // 1. Prefer live `SO_PEERCRED`-verified IPC query to `faceunlockd` (works as non-root UID 1000).
+        if let Some(info) = self.query_profile_info_ipc(&username) {
+            return info;
+        }
+
+        // 2. Fallback to direct file read (works when running as root or with custom local dir).
         let uid = unsafe { libc::geteuid() };
         let profile_path = PathBuf::from(DEFAULT_USERS_DIR).join(format!("{username}.bin"));
-
-        // `/var/lib/faceunlockd/users/<user>.bin` is `0600` owned by root; inspect safely if readable.
         let store = BinaryFileProfileStore::new(DEFAULT_USERS_DIR);
         if let Ok(profile) = store.load(&username) {
-            let standard = profile.count_for_appearance(Appearance::Standard);
-            let glasses = profile.count_for_appearance(Appearance::WithGlasses);
             return ProfileSummary {
                 username,
                 uid,
                 profile_path,
                 profile_exists: true,
-                standard_vectors: standard,
-                glasses_vectors: glasses,
+                standard_vectors: profile.count_for_appearance(Appearance::Standard),
+                glasses_vectors: profile.count_for_appearance(Appearance::WithGlasses),
                 total_vectors: profile.entries().len(),
-                readable_from_user: true,
+                created_unix_secs: Some(profile.created_unix_secs()),
             };
         }
 
-        // Fall back to checking whether the profile file exists (if directory is traversable) or
-        // inferring enrollment from recent daemon logs.
-        let exists = profile_path.exists();
         ProfileSummary {
             username,
             uid,
             profile_path,
-            profile_exists: exists,
+            profile_exists: false,
             standard_vectors: 0,
             glasses_vectors: 0,
             total_vectors: 0,
-            readable_from_user: false,
+            created_unix_secs: None,
         }
     }
 
@@ -368,21 +418,11 @@ impl LinuxSystemBackend {
 
 impl SystemBackend for LinuxSystemBackend {
     fn collect_snapshot(&self) -> SystemSnapshot {
-        let (daemon_online, daemon_ping_ms) = self.ping_daemon();
+        let (daemon_online, daemon_version, daemon_ping_ms) = self.ping_daemon();
         let (pam_services, active_policy, pam_timeout_ms) = self.inspect_pam_services();
         let (models_dir, models, total_models_mb) = self.inspect_models();
-        let mut profile = self.inspect_profile();
+        let profile = self.inspect_profile();
         let (events, raw_logs) = self.read_journal_events();
-
-        // If root-owned `0600` profile isn't directly readable by UID 1000, infer active enrollment
-        // whenever `faceunlockd` has authenticated this user recently.
-        if !profile.readable_from_user
-            && events
-                .iter()
-                .any(|e| e.outcome == AuthEventOutcome::Authenticated)
-        {
-            profile.profile_exists = true;
-        }
 
         let sims: Vec<f32> = events.iter().filter_map(|e| e.similarity).collect();
         let avg_similarity = if sims.is_empty() {
@@ -407,6 +447,7 @@ impl SystemBackend for LinuxSystemBackend {
 
         SystemSnapshot {
             daemon_online,
+            daemon_version,
             daemon_ping_ms,
             active_policy,
             pam_timeout_ms,
@@ -485,19 +526,21 @@ impl SystemBackend for LinuxSystemBackend {
         services: &[String],
     ) -> Result<String, String> {
         let script = self.setup_script.as_ref().ok_or_else(|| {
-            "setup.sh not found next to the binary or current directory.".to_string()
+            "setup.sh not found next to the binary or in /usr/share/faceunlock/setup.sh."
+                .to_string()
         })?;
-        let mode_arg = policy_to_setup_mode(policy);
 
         if services.is_empty() {
             return self.remove_all_pam();
         }
 
+        let mode_arg = policy_to_setup_mode(policy);
         let services_csv = services.join(",");
         let out = Command::new("pkexec")
             .arg(script)
             .args([
                 "--skip-install",
+                "--sync-services",
                 "--mode",
                 mode_arg,
                 "--timeout",
@@ -511,7 +554,7 @@ impl SystemBackend for LinuxSystemBackend {
 
         if out.status.success() {
             Ok(format!(
-                "Applied {} ({}ms) to: {}",
+                "Synced PAM ({}, {}ms) -> enabled: {}",
                 policy_label(policy),
                 timeout_ms,
                 services.join(", ")
@@ -528,7 +571,8 @@ impl SystemBackend for LinuxSystemBackend {
 
     fn remove_all_pam(&self) -> Result<String, String> {
         let script = self.setup_script.as_ref().ok_or_else(|| {
-            "setup.sh not found next to the binary or current directory.".to_string()
+            "setup.sh not found next to the binary or in /usr/share/faceunlock/setup.sh."
+                .to_string()
         })?;
 
         let out = Command::new("pkexec")
@@ -549,41 +593,107 @@ impl SystemBackend for LinuxSystemBackend {
         }
     }
 
-    fn launch_enrollment(&self, username: &str, glasses_only: bool) -> Result<String, String> {
-        let cmd = if glasses_only {
-            format!(
-                "sudo faceunlock-ctl enroll {username} --glasses; read -rp 'Press Enter to close...'"
-            )
-        } else {
-            format!("sudo faceunlock-ctl enroll {username}; read -rp 'Press Enter to close...'")
-        };
+    fn commit_enrolled_appearance(
+        &self,
+        username: &str,
+        appearance: Appearance,
+        entries: &[EnrolledEmbedding],
+    ) -> Result<String, String> {
+        let payload =
+            encode_enrolled_batch(entries).map_err(|e| format!("Failed to encode batch: {e}"))?;
+        let tmp_path = std::env::temp_dir().join(format!(
+            "charo_enroll_{}_{}.bin",
+            username,
+            std::process::id()
+        ));
 
-        let candidates: [(&str, Vec<&str>); 4] = [
-            ("konsole", vec!["-e", "bash", "-lc", &cmd]),
-            ("alacritty", vec!["-e", "bash", "-lc", &cmd]),
-            ("kitty", vec!["bash", "-lc", &cmd]),
-            ("xterm", vec!["-e", "bash", "-lc", &cmd]),
-        ];
-
-        for (term, args) in candidates {
-            if Command::new("which")
-                .arg(term)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-            {
-                Command::new(term)
-                    .args(args)
-                    .spawn()
-                    .map_err(|e| format!("Failed to open {term}: {e}"))?;
-                return Ok(format!("Opened {term} for interactive face enrollment."));
-            }
+        {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp_path)
+                .map_err(|e| format!("Failed to write temp batch: {e}"))?;
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+            f.write_all(&payload)
+                .map_err(|e| format!("Failed to write temp batch: {e}"))?;
         }
 
-        Err(format!(
-            "No desktop terminal found. Run in your terminal: sudo faceunlock-ctl enroll {username}{}",
-            if glasses_only { " --glasses" } else { "" }
-        ))
+        let mut cmd = Command::new("pkexec");
+        cmd.arg(&self.ctl_binary)
+            .arg("import-appearance")
+            .arg(username)
+            .arg("--from")
+            .arg(&tmp_path);
+        if appearance == Appearance::WithGlasses {
+            cmd.arg("--glasses");
+        }
+
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to invoke pkexec faceunlock-ctl: {e}"))?;
+        let _ = fs::remove_file(&tmp_path);
+
+        if out.status.success() {
+            Ok(format!(
+                "Saved {} '{}' embeddings for '{username}'.",
+                entries.len(),
+                appearance
+            ))
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if stderr.is_empty() {
+                "Saving enrolled face profile was cancelled or failed.".to_string()
+            } else {
+                stderr
+            })
+        }
+    }
+
+    fn remove_profile(&self, username: &str, glasses_only: bool) -> Result<String, String> {
+        let mut cmd = Command::new("pkexec");
+        cmd.arg(&self.ctl_binary).arg("remove").arg(username);
+        if glasses_only {
+            cmd.arg("--glasses");
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed to invoke pkexec faceunlock-ctl: {e}"))?;
+
+        if out.status.success() {
+            if glasses_only {
+                Ok(format!(
+                    "Removed 'With Glasses' appearance for '{username}'."
+                ))
+            } else {
+                Ok(format!("Deleted enrolled face profile for '{username}'."))
+            }
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if stderr.is_empty() {
+                "Profile removal cancelled or failed.".to_string()
+            } else {
+                stderr
+            })
+        }
+    }
+
+    fn restart_daemon(&self) -> Result<String, String> {
+        let out = Command::new("pkexec")
+            .args(["systemctl", "restart", "faceunlockd"])
+            .output()
+            .map_err(|e| format!("Failed to invoke pkexec systemctl: {e}"))?;
+
+        if out.status.success() {
+            Ok("Restarted faceunlockd.service.".to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if stderr.is_empty() {
+                "Daemon restart cancelled or failed.".to_string()
+            } else {
+                stderr
+            })
+        }
     }
 }
 
@@ -658,6 +768,18 @@ fn locate_setup_script() -> Option<PathBuf> {
         return Some(system_script);
     }
     None
+}
+
+fn locate_ctl_binary() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("faceunlock-ctl");
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    PathBuf::from("/usr/bin/faceunlock-ctl")
 }
 
 fn find_pam_faceunlock_line(path: &Path) -> Option<String> {
@@ -758,7 +880,6 @@ pub fn parse_journal_events(raw: &str) -> Vec<AuthEvent> {
 }
 
 fn extract_time_label(line: &str) -> String {
-    // short-iso starts with "2026-12-16T14:50:12+07:00"
     if let Some(first) = line.split_whitespace().next()
         && let Some((_, rest)) = first.split_once('T')
         && rest.len() >= 5

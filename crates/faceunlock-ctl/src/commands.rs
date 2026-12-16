@@ -269,6 +269,25 @@ fn capture_appearance(
     }
 }
 
+pub fn run_import_appearance(
+    data_dir: &Path,
+    username: &str,
+    from: &Path,
+    glasses: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(from)?;
+    let entries = faceunlock_core::decode_enrolled_batch(&bytes)?;
+    let appearance = if glasses {
+        Appearance::WithGlasses
+    } else {
+        Appearance::Standard
+    };
+    let store = BinaryFileProfileStore::new(data_dir);
+    let _ = save_or_merge_appearance(&store, data_dir, username, appearance, entries)?;
+    let _ = std::fs::remove_file(from);
+    Ok(())
+}
+
 fn save_or_merge_appearance(
     store: &BinaryFileProfileStore,
     data_dir: &Path,

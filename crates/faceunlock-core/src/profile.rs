@@ -227,6 +227,24 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Serializes a validated batch of [`EnrolledEmbedding`] vectors for privileged hand-off.
+pub fn encode_enrolled_batch(entries: &[EnrolledEmbedding]) -> Result<Vec<u8>, CoreError> {
+    if entries.is_empty() {
+        return Err(CoreError::EmptyProfile);
+    }
+    bincode::serialize(entries).map_err(|e| CoreError::ProfileSerialization(e.to_string()))
+}
+
+/// Deserializes a batch of [`EnrolledEmbedding`] vectors produced by [`encode_enrolled_batch`].
+pub fn decode_enrolled_batch(bytes: &[u8]) -> Result<Vec<EnrolledEmbedding>, CoreError> {
+    let entries: Vec<EnrolledEmbedding> =
+        bincode::deserialize(bytes).map_err(|e| CoreError::ProfileSerialization(e.to_string()))?;
+    if entries.is_empty() {
+        return Err(CoreError::EmptyProfile);
+    }
+    Ok(entries)
+}
+
 /// Validates a Linux username against path traversal and control characters.
 pub fn validate_username(username: &str) -> Result<(), CoreError> {
     if username.is_empty()

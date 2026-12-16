@@ -91,6 +91,10 @@ impl AuthRequest {
 pub enum IpcRequest {
     Ping,
     Authenticate(AuthRequest),
+    /// Queries non-sensitive enrollment metadata for `username` (enforced via `SO_PEERCRED`).
+    ProfileInfo {
+        username: String,
+    },
 }
 
 /// Reason why an authentication attempt did not succeed.
@@ -123,6 +127,15 @@ pub enum IpcResponse {
     },
     AuthFailed {
         reason: AuthFailureReason,
+    },
+    /// Non-sensitive profile metadata returned for [`IpcRequest::ProfileInfo`].
+    ProfileInfo {
+        username: String,
+        enrolled: bool,
+        standard_vectors: usize,
+        glasses_vectors: usize,
+        total_vectors: usize,
+        created_unix_secs: Option<u64>,
     },
 }
 

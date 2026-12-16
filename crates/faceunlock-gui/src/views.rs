@@ -15,15 +15,17 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Dashboard views (`Overview`, `Face Profiles`, `Liveness & Camera`, `PAM Services`,
-//! and `Daemon & Models`) styled after the Charo Face Unlock Stitch Design System.
+//! and `Daemon & Models`) styled after the Charo Face Unlock Stitch Design System
+//! and backed by live daemon IPC, V4L2 camera capture, and Linux-PAM sync.
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui,
     Vec2,
 };
-use faceunlock_core::AuthPolicy;
+use faceunlock_core::{Appearance, AuthPolicy, PoseTarget};
 
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
+use crate::camera_preview::CameraMode;
 use crate::system::{AuthEventOutcome, policy_label};
 use crate::theme::{
     Palette, PillTone, card_frame, font_regular, font_semibold, mono_chip, primary_button,
@@ -76,7 +78,6 @@ fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) {
     let Some((tone, message)) = app.status_banner.clone() else {
         return;
     };
-    ui.add_space(8.0);
     let (bg, fg) = match tone {
         PillTone::Emerald => (Palette::EMERALD_TINT, Palette::EMERALD_TEXT),
         PillTone::Gold => (Palette::GOLD_TINT, Palette::GOLD_TEXT),
@@ -96,8 +97,10 @@ fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) {
                 |ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Dismiss").size(11.0).color(fg))
-                                .frame(false),
+                            egui::Button::new(
+                                RichText::new("Dismiss").font(font_regular(11.5)).color(fg),
+                            )
+                            .frame(false),
                         )
                         .clicked()
                     {
@@ -112,7 +115,7 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         let device_str = app.camera.device_display();
-        let preview_running = app.camera.is_running();
+        let preview_running = app.camera.mode() == CameraMode::Preview;
         let mut toggle_preview = false;
 
         split_row(
@@ -139,7 +142,11 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
                 } else {
                     "Live Preview"
                 };
-                if secondary_button(ui, preview_label).clicked() {
+                if ui
+                    .add_enabled_ui(!app.busy_action, |ui| secondary_button(ui, preview_label))
+                    .inner
+                    .clicked()
+                {
                     toggle_preview = true;
                 }
             },
@@ -149,114 +156,13 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
         }
 
         ui.add_space(12.0);
-
-        // Dark espresso rounded viewfinder
-        let desired = Vec2::new(ui.available_width(), viewport_height);
-        let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
-        let painter = ui.painter_at(rect);
-
-        painter.rect_filled(rect, CornerRadius::same(18), Palette::VIEWPORT_BG);
-
-        if let Some(ref tex) = app.preview_texture
-            && app.camera.is_running()
-        {
-            // Render live webcam texture preserving aspect ratio inside the viewfinder.
-            let tex_size = tex.resolution_vec2();
-            let scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y);
-            let draw_size = tex_size * scale;
-            let img_rect = Rect::from_center_size(rect.center(), draw_size);
-            painter.image(
-                tex.id(),
-                img_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-
-            // Overlay live YuNet bounding box if a face is currently detected.
-            if let Some(ref sample) = app.latest_preview
-                && let Some(bbox) = sample.bbox
-            {
-                let sx = img_rect.width() / sample.width as f32;
-                let sy = img_rect.height() / sample.height as f32;
-                let face_rect = Rect::from_min_size(
-                    Pos2::new(img_rect.left() + bbox.x * sx, img_rect.top() + bbox.y * sy),
-                    Vec2::new(bbox.width * sx, bbox.height * sy),
-                );
-                draw_corner_brackets(&painter, face_rect, 16.0, Palette::GOLD_HIGHLIGHT);
-            }
-        } else {
-            // Standby stylized biometric guide (matching Stitch overview viewfinder)
-            let guide_rect = Rect::from_center_size(
-                Pos2::new(rect.center().x, rect.center().y - 12.0),
-                Vec2::new(rect.width() * 0.72, rect.height() * 0.66),
-            );
-            draw_corner_brackets(&painter, guide_rect, 18.0, Palette::GOLD_HIGHLIGHT);
-
-            // Stylized dashed oval + eye-point EAR reticles
-            let face_center = guide_rect.center();
-            draw_dashed_ellipse(&painter, face_center, 44.0, 56.0, Palette::GOLD_HIGHLIGHT);
-            let eye_y = face_center.y - 8.0;
-            for dx in [-16.0, 16.0] {
-                let ec = Pos2::new(face_center.x + dx, eye_y);
-                painter.circle_stroke(ec, 8.5, Stroke::new(1.3, Palette::GOLD_HIGHLIGHT));
-                painter.circle_filled(ec, 2.0, Palette::GOLD_HIGHLIGHT);
-            }
-            // Subtle nose / mouth markers
-            painter.line_segment(
-                [
-                    Pos2::new(face_center.x, face_center.y - 2.0),
-                    Pos2::new(face_center.x, face_center.y + 10.0),
-                ],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 110)),
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(face_center.x - 10.0, face_center.y + 22.0),
-                    Pos2::new(face_center.x + 10.0, face_center.y + 22.0),
-                ],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 110)),
-            );
-        }
-
-        // Crisp monospace HUD pills along the bottom edge
-        let (luma_text, ear_text, state_text, state_emerald) =
-            if let Some(ref sample) = app.latest_preview {
-                let ear = match (sample.ear_left, sample.ear_right) {
-                    (Some(l), Some(r)) => format!("EAR L:{l:.2} R:{r:.2}"),
-                    _ => "EAR: --".to_string(),
-                };
-                let ok_tag = if sample.bbox.is_some() {
-                    "Face Tracked"
-                } else {
-                    "Searching..."
-                };
-                (
-                    format!("Luma: {:.0}", sample.luminance),
-                    ear,
-                    ok_tag.to_string(),
-                    sample.bbox.is_some(),
-                )
-            } else {
-                (
-                    "Luma: Standby".to_string(),
-                    "EAR: On-demand".to_string(),
-                    format!("{} OK", policy_label(app.selected_policy)),
-                    app.snapshot.daemon_online,
-                )
-            };
-
-        let hud_y = rect.bottom() - 26.0;
-        let mut cursor_x = rect.left() + 14.0;
-        cursor_x = draw_hud_pill(&painter, cursor_x, hud_y, "YuNet 640x640", false);
-        cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &luma_text, false);
-        cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &ear_text, false);
-        let _ = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &state_text, state_emerald);
+        render_viewfinder(app, ui, viewport_height);
 
         if let Some(err) = app.camera.last_error() {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(err)
-                    .font(font_regular(11.5))
+                    .font(font_regular(12.0))
                     .color(Palette::ERROR_TEXT),
             );
         }
@@ -264,12 +170,117 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
         ui.add_space(10.0);
         ui.label(
             RichText::new(
-                "Webcam opens strictly on demand during PAM authentication and releases immediately.",
+                "Webcam opens strictly on demand during preview, enrollment, or PAM authentication.",
             )
             .font(font_regular(11.5))
             .color(Palette::TEXT_SECONDARY),
         );
     });
+}
+
+fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
+    let desired = Vec2::new(ui.available_width(), viewport_height);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    let painter = ui.painter_at(rect);
+
+    painter.rect_filled(rect, CornerRadius::same(18), Palette::VIEWPORT_BG);
+
+    if let Some(ref tex) = app.preview_texture
+        && app.camera.is_running()
+    {
+        let tex_size = tex.resolution_vec2();
+        let scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y);
+        let draw_size = tex_size * scale;
+        let img_rect = Rect::from_center_size(rect.center(), draw_size);
+        painter.image(
+            tex.id(),
+            img_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+
+        if let Some(ref sample) = app.latest_preview {
+            let sx = img_rect.width() / sample.width as f32;
+            let sy = img_rect.height() / sample.height as f32;
+            if let Some(bbox) = sample.bbox {
+                let face_rect = Rect::from_min_size(
+                    Pos2::new(img_rect.left() + bbox.x * sx, img_rect.top() + bbox.y * sy),
+                    Vec2::new(bbox.width * sx, bbox.height * sy),
+                );
+                draw_corner_brackets(&painter, face_rect, 16.0, Palette::GOLD_HIGHLIGHT);
+            }
+            for eye in [sample.left_eye_center, sample.right_eye_center]
+                .into_iter()
+                .flatten()
+            {
+                let pos = Pos2::new(img_rect.left() + eye.x * sx, img_rect.top() + eye.y * sy);
+                painter.circle_stroke(pos, 7.5, Stroke::new(1.4, Palette::GOLD_HIGHLIGHT));
+                painter.circle_filled(pos, 2.0, Palette::EMERALD_TINT);
+            }
+        }
+    } else {
+        let guide_rect = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.center().y - 12.0),
+            Vec2::new(rect.width() * 0.72, rect.height() * 0.66),
+        );
+        draw_corner_brackets(&painter, guide_rect, 18.0, Palette::GOLD_HIGHLIGHT);
+
+        let face_center = guide_rect.center();
+        draw_dashed_ellipse(&painter, face_center, 44.0, 56.0, Palette::GOLD_HIGHLIGHT);
+        let eye_y = face_center.y - 8.0;
+        for dx in [-16.0, 16.0] {
+            let ec = Pos2::new(face_center.x + dx, eye_y);
+            painter.circle_stroke(ec, 8.5, Stroke::new(1.3, Palette::GOLD_HIGHLIGHT));
+            painter.circle_filled(ec, 2.0, Palette::GOLD_HIGHLIGHT);
+        }
+        painter.line_segment(
+            [
+                Pos2::new(face_center.x, face_center.y - 2.0),
+                Pos2::new(face_center.x, face_center.y + 10.0),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 110)),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(face_center.x - 10.0, face_center.y + 22.0),
+                Pos2::new(face_center.x + 10.0, face_center.y + 22.0),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 110)),
+        );
+    }
+
+    let (luma_text, ear_text, fas_text, fas_emerald) = if let Some(ref sample) = app.latest_preview
+    {
+        let ear = match (sample.ear_left, sample.ear_right) {
+            (Some(l), Some(r)) => format!("EAR L:{l:.2} R:{r:.2}"),
+            _ => "EAR: --".to_string(),
+        };
+        let (fas_label, fas_ok) = match sample.liveness_real {
+            Some(real) => (format!("Real: {real:.2}"), real >= 0.85),
+            None if sample.bbox.is_some() => ("Face Tracked".to_string(), true),
+            None => ("Searching...".to_string(), false),
+        };
+        (
+            format!("Luma: {:.0}", sample.luminance),
+            ear,
+            fas_label,
+            fas_ok,
+        )
+    } else {
+        (
+            "Luma: Standby".to_string(),
+            "EAR: On-demand".to_string(),
+            format!("{} Ready", policy_label(app.selected_policy)),
+            app.snapshot.daemon_online,
+        )
+    };
+
+    let hud_y = rect.bottom() - 26.0;
+    let mut cursor_x = rect.left() + 14.0;
+    cursor_x = draw_hud_pill(&painter, cursor_x, hud_y, "YuNet 640x640", false);
+    cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &luma_text, false);
+    cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &ear_text, false);
+    let _ = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &fas_text, fas_emerald);
 }
 
 fn render_performance_card(app: &CharoGuiApp, ui: &mut Ui) {
@@ -306,7 +317,7 @@ fn render_performance_card(app: &CharoGuiApp, ui: &mut Ui) {
                     );
                     ui.label(
                         RichText::new("Threshold >= 0.60\nMobileFaceNet 512-d")
-                            .font(font_regular(10.5))
+                            .font(font_regular(11.0))
                             .color(Palette::TEXT_MUTED),
                     );
                 });
@@ -332,7 +343,7 @@ fn render_performance_card(app: &CharoGuiApp, ui: &mut Ui) {
                     );
                     ui.label(
                         RichText::new("Preloaded ONNX\nOn-demand V4L2")
-                            .font(font_regular(10.5))
+                            .font(font_regular(11.0))
                             .color(Palette::TEXT_MUTED),
                     );
                 });
@@ -342,9 +353,19 @@ fn render_performance_card(app: &CharoGuiApp, ui: &mut Ui) {
 }
 
 fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
+    let mut start_enroll: Option<Appearance> = None;
+    let mut remove_glasses = false;
+    let mut trigger_delete_profile = false;
+
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         let profile = &app.snapshot.profile;
+        let username = profile.username.clone();
+        let profile_exists = profile.profile_exists;
+        let std_count = profile.standard_vectors;
+        let glasses_count = profile.glasses_vectors;
+        let total_count = profile.total_vectors;
+        let enrolling = matches!(app.camera.mode(), CameraMode::Enroll(_));
 
         split_row(
             ui,
@@ -356,33 +377,25 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
+                    let created_note = profile
+                        .created_unix_secs
+                        .map(|ts| format!(" · enrolled unix {ts}"))
+                        .unwrap_or_default();
                     ui.label(
-                        RichText::new(format!("{}.bin · chmod 0600", profile.username))
-                            .font(font_regular(11.0))
+                        RichText::new(format!("{username}.bin · chmod 0600{created_note}"))
+                            .font(font_regular(11.5))
                             .color(Palette::TEXT_SECONDARY),
                     );
                 });
             },
             |ui| {
-                let count_label = if profile.readable_from_user {
-                    profile.total_vectors.to_string()
-                } else if profile.profile_exists {
-                    "Enrolled".to_string()
-                } else {
-                    "0".to_string()
-                };
-                mono_chip(ui, &count_label, None);
+                mono_chip(ui, &format!("{total_count} vectors"), None);
             },
         );
 
         ui.add_space(10.0);
 
         // Standard appearance row
-        let std_sub = if profile.readable_from_user {
-            format!("5 poses · {} vectors", profile.standard_vectors)
-        } else {
-            "5 poses · root-protected 0600 profile".to_string()
-        };
         subtile_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             split_row(
@@ -395,15 +408,23 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                                 .font(font_semibold(13.0))
                                 .color(Palette::TEXT_PRIMARY),
                         );
+                        let sub = if std_count > 0 {
+                            format!("5 poses · {std_count} vectors enrolled")
+                        } else if profile_exists {
+                            "Profile present (restart daemon to query exact vector count)"
+                                .to_string()
+                        } else {
+                            "Not enrolled yet".to_string()
+                        };
                         ui.label(
-                            RichText::new(std_sub)
-                                .font(font_regular(11.0))
+                            RichText::new(sub)
+                                .font(font_regular(11.5))
                                 .color(Palette::TEXT_SECONDARY),
                         );
                     });
                 },
                 |ui| {
-                    if profile.profile_exists {
+                    if std_count > 0 || profile_exists {
                         status_pill(ui, "Active", PillTone::Emerald, false);
                     } else {
                         status_pill(ui, "Not Enrolled", PillTone::Neutral, false);
@@ -415,19 +436,6 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         ui.add_space(8.0);
 
         // Glasses appearance row
-        let glasses_sub = if profile.readable_from_user {
-            format!(
-                "5 poses · {} vectors · Glasses EAR mode",
-                profile.glasses_vectors
-            )
-        } else {
-            "5 poses · Glasses EAR calibration".to_string()
-        };
-        let glasses_active = if profile.readable_from_user {
-            profile.glasses_vectors > 0
-        } else {
-            profile.profile_exists
-        };
         subtile_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             split_row(
@@ -440,15 +448,21 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                                 .font(font_semibold(13.0))
                                 .color(Palette::TEXT_PRIMARY),
                         );
+                        let sub = if glasses_count > 0 {
+                            format!("5 poses · {glasses_count} vectors · Glasses EAR mode enabled")
+                        } else {
+                            "Optional second pass for reliable recognition with eyeglasses"
+                                .to_string()
+                        };
                         ui.label(
-                            RichText::new(glasses_sub)
-                                .font(font_regular(11.0))
+                            RichText::new(sub)
+                                .font(font_regular(11.5))
                                 .color(Palette::TEXT_SECONDARY),
                         );
                     });
                 },
                 |ui| {
-                    if glasses_active {
+                    if glasses_count > 0 {
                         status_pill(ui, "Active", PillTone::Emerald, false);
                     } else {
                         status_pill(ui, "Optional", PillTone::Gold, false);
@@ -457,14 +471,57 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             );
         });
 
-        ui.add_space(10.0);
-        if small_primary_button(ui, "Recalibrate Glasses").clicked() {
-            app.queue_command(AppCommand::LaunchEnroll { glasses_only: true });
-        }
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+            ui.add_enabled_ui(!app.busy_action && !enrolling, |ui| {
+                if primary_button(ui, "Enroll Standard").clicked() {
+                    start_enroll = Some(Appearance::Standard);
+                }
+                let glasses_btn = if glasses_count > 0 {
+                    "Recalibrate Glasses"
+                } else {
+                    "Enroll With Glasses"
+                };
+                if secondary_button(ui, glasses_btn).clicked() {
+                    start_enroll = Some(Appearance::WithGlasses);
+                }
+                if glasses_count > 0 && secondary_button(ui, "Remove Glasses").clicked() {
+                    remove_glasses = true;
+                }
+                if profile_exists {
+                    if app.confirm_delete_profile {
+                        if small_primary_button(ui, "Confirm Delete Profile").clicked() {
+                            trigger_delete_profile = true;
+                        }
+                        if secondary_button(ui, "Cancel").clicked() {
+                            app.confirm_delete_profile = false;
+                        }
+                    } else if secondary_button(ui, "Delete Profile").clicked() {
+                        app.confirm_delete_profile = true;
+                    }
+                }
+            });
+        });
     });
+
+    if let Some(appearance) = start_enroll {
+        app.queue_command(AppCommand::StartEnrollment(appearance));
+    }
+    if remove_glasses {
+        app.queue_command(AppCommand::RemoveProfile { glasses_only: true });
+    }
+    if trigger_delete_profile {
+        app.queue_command(AppCommand::RemoveProfile {
+            glasses_only: false,
+        });
+    }
 }
 
 fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
+    let mut apply_now = false;
+    let mut discard_now = false;
+
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         split_row(
@@ -473,12 +530,27 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.label(
                     RichText::new("Anti-Spoofing Liveness Mode")
                         .font(font_semibold(15.5))
-                            .color(Palette::TEXT_PRIMARY),
+                        .color(Palette::TEXT_PRIMARY),
                 );
             },
             |ui| {
-                if app.pam_dirty && small_primary_button(ui, "Apply Changes").clicked() {
-                    app.queue_command(AppCommand::ApplyPamConfig);
+                if app.pam_dirty && !app.busy_action {
+                    if small_primary_button(ui, "Apply").clicked() {
+                        apply_now = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Reset")
+                                    .font(font_regular(11.5))
+                                    .color(Palette::TEXT_SECONDARY),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        discard_now = true;
+                    }
                 }
             },
         );
@@ -491,6 +563,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             "Layered protection: MiniFASNet texture/context check plus live symmetrical blink. Blocks photos and handheld video replays.",
         )
         .clicked()
+            && app.selected_policy != AuthPolicy::PassiveAndBlink
         {
             app.selected_policy = AuthPolicy::PassiveAndBlink;
             app.pam_dirty = true;
@@ -504,6 +577,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             "Symmetrical eye-point EAR blink check via MediaPipe FaceMesh. Blocks static photos; more tolerant of heavy glasses glare.",
         )
         .clicked()
+            && app.selected_policy != AuthPolicy::Blink
         {
             app.selected_policy = AuthPolicy::Blink;
             app.pam_dirty = true;
@@ -517,14 +591,25 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             "Passive MiniFASNet dual-scale (2.7x + 4.0x) texture check only. Instant unlock without blinking.",
         )
         .clicked()
+            && app.selected_policy != AuthPolicy::Passive
         {
             app.selected_policy = AuthPolicy::Passive;
             app.pam_dirty = true;
         }
     });
+
+    if apply_now {
+        app.queue_command(AppCommand::ApplyPamConfig);
+    }
+    if discard_now {
+        app.queue_command(AppCommand::DiscardPamEdits);
+    }
 }
 
 fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
+    let mut apply_now = false;
+    let mut discard_now = false;
+
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
@@ -534,7 +619,7 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         );
         ui.label(
             RichText::new("Fails open (PAM_IGNORE) to password on timeout or low light.")
-                .font(font_regular(11.5))
+                .font(font_regular(12.0))
                 .color(Palette::TEXT_SECONDARY),
         );
 
@@ -567,14 +652,14 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                             } else {
                                 "Service not installed on this machine"
                             })
-                            .font(font_regular(11.0))
+                            .font(font_regular(11.5))
                             .color(Palette::TEXT_SECONDARY),
                         );
                     });
                 },
                 |ui| {
                     let enabled = &mut app.pam_toggles[idx];
-                    ui.add_enabled_ui(available, |ui| {
+                    ui.add_enabled_ui(available && !app.busy_action, |ui| {
                         if toggle_switch(ui, enabled).changed() {
                             app.pam_dirty = true;
                         }
@@ -595,19 +680,41 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui,
                 |ui| {
                     ui.label(
-                        RichText::new("Unsaved PAM changes (applies via pkexec)")
+                        RichText::new("Unsaved changes (syncs /etc/pam.d/* via Polkit)")
                             .font(font_regular(11.5))
                             .color(Palette::GOLD_TEXT),
                     );
                 },
                 |ui| {
-                    if small_primary_button(ui, "Apply PAM Changes").clicked() {
-                        app.queue_command(AppCommand::ApplyPamConfig);
-                    }
+                    ui.add_enabled_ui(!app.busy_action, |ui| {
+                        if small_primary_button(ui, "Apply PAM Changes").clicked() {
+                            apply_now = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Discard")
+                                        .font(font_regular(11.5))
+                                        .color(Palette::TEXT_SECONDARY),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            discard_now = true;
+                        }
+                    });
                 },
             );
         }
     });
+
+    if apply_now {
+        app.queue_command(AppCommand::ApplyPamConfig);
+    }
+    if discard_now {
+        app.queue_command(AppCommand::DiscardPamEdits);
+    }
 }
 
 fn render_recent_events_card(app: &CharoGuiApp, ui: &mut Ui, max_rows: usize) {
@@ -648,7 +755,7 @@ fn render_recent_events_card(app: &CharoGuiApp, ui: &mut Ui, max_rows: usize) {
                         );
                         ui.label(
                             RichText::new(&ev.detail)
-                                .font(font_regular(11.0))
+                                .font(font_regular(11.5))
                                 .color(Palette::TEXT_SECONDARY),
                         );
                     });
@@ -679,32 +786,56 @@ fn render_recent_events_card(app: &CharoGuiApp, ui: &mut Ui, max_rows: usize) {
     });
 }
 
-fn render_daemon_models_card(app: &CharoGuiApp, ui: &mut Ui) {
+fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
+    let mut trigger_restart = false;
+    let mut trigger_refresh = false;
+
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(
-            RichText::new("Daemon & ONNX Models")
-                .font(font_semibold(15.5))
-                .color(Palette::TEXT_PRIMARY),
+        split_row(
+            ui,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Daemon & ONNX Models")
+                            .font(font_semibold(15.5))
+                            .color(Palette::TEXT_PRIMARY),
+                    );
+                    if app.snapshot.daemon_online {
+                        status_pill(ui, "Active", PillTone::Emerald, true);
+                    } else {
+                        status_pill(ui, "Offline", PillTone::Error, true);
+                    }
+                });
+            },
+            |ui| {
+                ui.add_enabled_ui(!app.busy_action, |ui| {
+                    if small_primary_button(ui, "Restart Daemon").clicked() {
+                        trigger_restart = true;
+                    }
+                    if secondary_button(ui, "Ping").clicked() {
+                        trigger_refresh = true;
+                    }
+                });
+            },
         );
         ui.add_space(10.0);
 
         subtile_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            kv_mono_row(ui, "Socket", &app.snapshot.socket_path);
-            let ping_text = app
-                .snapshot
-                .daemon_ping_ms
-                .map(|ms| format!("Pong ({ms} ms) · SO_PEERCRED (RootOrSelf)"))
-                .unwrap_or_else(|| "Offline · SO_PEERCRED (RootOrSelf)".to_string());
-            kv_mono_row(ui, "Daemon IPC", &ping_text);
+            kv_row(ui, "Socket", &app.snapshot.socket_path);
+            let ping_text = match (&app.snapshot.daemon_version, app.snapshot.daemon_ping_ms) {
+                (Some(v), Some(ms)) => format!("v{v} · Pong ({ms} ms) · SO_PEERCRED (RootOrSelf)"),
+                _ => "Offline · SO_PEERCRED (RootOrSelf)".to_string(),
+            };
+            kv_row(ui, "Daemon IPC", &ping_text);
             let pam_text = app
                 .snapshot
                 .pam_so_size_kb
                 .map(|kb| format!("pam_faceunlock.so ({kb} KB)"))
                 .unwrap_or_else(|| "pam_faceunlock.so (not installed)".to_string());
-            kv_mono_row(ui, "PAM Module", &pam_text);
-            kv_mono_row(
+            kv_row(ui, "PAM Module", &pam_text);
+            kv_row(
                 ui,
                 "Models Dir",
                 &app.snapshot.models_dir.display().to_string(),
@@ -747,10 +878,17 @@ fn render_daemon_models_card(app: &CharoGuiApp, ui: &mut Ui) {
                 verified_count,
                 app.snapshot.models.len()
             ))
-            .font(font_regular(11.0))
+            .font(font_regular(11.5))
             .color(Palette::TEXT_SECONDARY),
         );
     });
+
+    if trigger_restart {
+        app.queue_command(AppCommand::RestartDaemon);
+    }
+    if trigger_refresh {
+        app.queue_command(AppCommand::RefreshSnapshot);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -758,13 +896,88 @@ fn render_daemon_models_card(app: &CharoGuiApp, ui: &mut Ui) {
 // ---------------------------------------------------------------------------
 
 fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
-    render_page_title(
+    split_row(
         ui,
-        "Face Profiles",
-        "Manage multi-angle 5-pose biometric embeddings for standard and glasses appearances.",
+        |ui| {
+            ui.vertical(|ui| {
+                render_page_title(
+                    ui,
+                    "Face Profiles",
+                    "Enroll and manage 5-angle biometric embeddings for standard and glasses appearances.",
+                );
+            });
+        },
+        |ui| {
+            if secondary_button(ui, "Refresh Profile").clicked() {
+                app.queue_command(AppCommand::RefreshSnapshot);
+            }
+        },
     );
     render_banner_if_any(app, ui);
     ui.add_space(14.0);
+
+    // Active In-App Visual Enrollment Wizard (when enrolling)
+    if let Some(hud) = app.latest_enroll_hud.clone()
+        && matches!(app.camera.mode(), CameraMode::Enroll(_))
+    {
+        let mut cancel_now = false;
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            split_row(
+                ui,
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Live Enrollment ({}) — {}",
+                                hud.appearance, hud.stage_label
+                            ))
+                            .font(font_semibold(16.0))
+                            .color(Palette::PRIMARY_DARK),
+                        );
+                        ui.label(
+                            RichText::new(&hud.guidance)
+                                .font(font_semibold(13.0))
+                                .color(Palette::GOLD_TEXT),
+                        );
+                    });
+                },
+                |ui| {
+                    if secondary_button(ui, "Cancel Enrollment").clicked() {
+                        cancel_now = true;
+                    }
+                },
+            );
+
+            ui.add_space(10.0);
+            render_viewfinder(app, ui, 320.0);
+            ui.add_space(12.0);
+
+            // 5-pose progress chips
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                for (i, pose) in PoseTarget::ALL.iter().enumerate() {
+                    let count = hud.pose_counts[i];
+                    let req = hud.frames_per_pose;
+                    let tone = if count >= req {
+                        PillTone::Emerald
+                    } else if hud.active_pose == Some(*pose) {
+                        PillTone::Gold
+                    } else {
+                        PillTone::Neutral
+                    };
+                    status_pill(ui, &format!("{pose:?} {count}/{req}"), tone, count >= req);
+                }
+                if let (Some(yaw), Some(pitch)) = (hud.yaw_deg, hud.pitch_deg) {
+                    mono_chip(ui, &format!("Yaw {yaw:+.1}° · Pitch {pitch:+.1}°"), None);
+                }
+            });
+        });
+        if cancel_now {
+            app.queue_command(AppCommand::CancelEnrollment);
+        }
+        ui.add_space(16.0);
+    }
 
     render_appearances_card(app, ui);
     ui.add_space(16.0);
@@ -774,9 +987,9 @@ fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
         ui.label(
             RichText::new("5-Angle + Glasses Enrollment Workflow")
                 .font(font_semibold(15.5))
-                            .color(Palette::TEXT_PRIMARY),
+                .color(Palette::TEXT_PRIMARY),
         );
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.label(
             RichText::new(format!(
                 "Profile storage: {} (UID {}, mode 0600, root-owned).",
@@ -789,31 +1002,17 @@ fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
         ui.add_space(8.0);
         ui.label(
             RichText::new(
-                "Enrollment verifies a live blink before capturing 3 normalized 512-d MobileFaceNet vectors for each pose (Center, Up, Down, Left, Right). Adding a second 'With Glasses' appearance automatically enables glasses-aware EAR blink calibration in faceunlockd.",
+                "Enrollment runs live directly inside this window: framing + passive liveness check, symmetrical blink challenge, and 5-angle capture (Center, Up, Down, Left, Right). When complete, embeddings are saved atomically via Polkit.",
             )
             .font(font_regular(13.0))
             .color(Palette::TEXT_SECONDARY),
         );
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if primary_button(ui, "Enroll Full Profile (Standard + Glasses)").clicked() {
-                app.queue_command(AppCommand::LaunchEnroll {
-                    glasses_only: false,
-                });
-            }
-            if secondary_button(ui, "Add / Recalibrate Glasses Only").clicked() {
-                app.queue_command(AppCommand::LaunchEnroll { glasses_only: true });
-            }
-            if secondary_button(ui, "Refresh Status").clicked() {
-                app.queue_command(AppCommand::RefreshSnapshot);
-            }
-        });
     });
 }
 
 fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
     let daemon_online = app.snapshot.daemon_online;
-    let auth_in_progress = app.auth_in_progress;
+    let busy = app.busy_action;
     let mut trigger_auth = false;
 
     split_row(
@@ -823,20 +1022,18 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
                 render_page_title(
                     ui,
                     "Liveness & Camera",
-                    "Preview V4L2 camera framing, live eye-aspect ratio (EAR), and test authentication.",
+                    "Preview V4L2 camera framing, live EAR & MiniFASNet scores, and test live authentication.",
                 );
             });
         },
         |ui| {
-            let label = if auth_in_progress {
+            let label = if busy {
                 "Scanning..."
             } else {
                 "Test Live Auth"
             };
             if ui
-                .add_enabled_ui(!auth_in_progress && daemon_online, |ui| {
-                    primary_button(ui, label)
-                })
+                .add_enabled_ui(!busy && daemon_online, |ui| primary_button(ui, label))
                 .inner
                 .clicked()
             {
@@ -851,6 +1048,40 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_banner_if_any(app, ui);
     ui.add_space(14.0);
 
+    // Real V4L2 device selector card
+    let mut new_device = None;
+    card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        split_row(
+            ui,
+            |ui| {
+                ui.label(
+                    RichText::new("V4L2 Camera Device")
+                        .font(font_semibold(14.5))
+                        .color(Palette::TEXT_PRIMARY),
+                );
+            },
+            |ui| {
+                let current_label = app.camera.device_display();
+                egui::ComboBox::from_id_salt("v4l_device_selector")
+                    .selected_text(RichText::new(current_label).font(font_regular(12.5)))
+                    .show_ui(ui, |ui| {
+                        for dev in &app.available_cameras {
+                            let label = dev.display().to_string();
+                            let selected = app.camera.device() == dev;
+                            if ui.selectable_label(selected, label).clicked() && !selected {
+                                new_device = Some(dev.clone());
+                            }
+                        }
+                    });
+            },
+        );
+    });
+    if let Some(dev) = new_device {
+        app.queue_command(AppCommand::SelectCameraDevice(dev));
+    }
+
+    ui.add_space(16.0);
     render_camera_card(app, ui, 340.0);
     ui.add_space(16.0);
     render_performance_card(app, ui);
@@ -906,6 +1137,8 @@ fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_pam_services_card(app, ui);
     ui.add_space(16.0);
 
+    let mut apply_now = false;
+    let mut remove_all = false;
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
@@ -919,18 +1152,26 @@ fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {
                 .raw_line
                 .as_deref()
                 .unwrap_or("(disabled — password only)");
-            kv_mono_row(ui, &svc.id, line);
+            kv_row(ui, &svc.id, line);
         }
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if primary_button(ui, "Apply Selected Services").clicked() {
-                app.queue_command(AppCommand::ApplyPamConfig);
-            }
-            if secondary_button(ui, "Remove From All PAM Files").clicked() {
-                app.queue_command(AppCommand::RemoveAllPam);
-            }
+        ui.add_enabled_ui(!app.busy_action, |ui| {
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Sync Selected Services").clicked() {
+                    apply_now = true;
+                }
+                if secondary_button(ui, "Remove From All PAM Files").clicked() {
+                    remove_all = true;
+                }
+            });
         });
     });
+    if apply_now {
+        app.queue_command(AppCommand::ApplyPamConfig);
+    }
+    if remove_all {
+        app.queue_command(AppCommand::RemoveAllPam);
+    }
 }
 
 fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
@@ -947,6 +1188,7 @@ fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_recent_events_card(app, ui, 10);
     ui.add_space(16.0);
 
+    let mut refresh = false;
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         split_row(
@@ -960,7 +1202,7 @@ fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
             },
             |ui| {
                 if secondary_button(ui, "Refresh").clicked() {
-                    app.queue_command(AppCommand::RefreshSnapshot);
+                    refresh = true;
                 }
             },
         );
@@ -970,11 +1212,14 @@ fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(&app.snapshot.raw_logs)
-                        .font(font_regular(11.0))
+                        .font(font_regular(11.5))
                         .color(Palette::TEXT_SECONDARY),
                 );
             });
     });
+    if refresh {
+        app.queue_command(AppCommand::RefreshSnapshot);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -994,20 +1239,20 @@ fn render_page_title(ui: &mut Ui, title: &str, subtitle: &str) {
     );
 }
 
-fn kv_mono_row(ui: &mut Ui, key: &str, value: &str) {
+fn kv_row(ui: &mut Ui, key: &str, value: &str) {
     split_row(
         ui,
         |ui| {
             ui.label(
                 RichText::new(key)
-                    .font(font_regular(11.5))
+                    .font(font_regular(12.0))
                     .color(Palette::TEXT_SECONDARY),
             );
         },
         |ui| {
             ui.label(
                 RichText::new(value)
-                    .font(font_regular(11.0))
+                    .font(font_regular(12.0))
                     .color(Palette::TEXT_PRIMARY),
             );
         },
@@ -1084,7 +1329,7 @@ fn draw_hud_pill(
     text: &str,
     emerald: bool,
 ) -> f32 {
-    let font = font_regular(10.5);
+    let font = font_regular(11.0);
     let galley = painter.layout_no_wrap(
         text.to_string(),
         font,
@@ -1120,7 +1365,7 @@ fn draw_hud_pill(
         rect.center(),
         Align2::CENTER_CENTER,
         text,
-        font_regular(10.5),
+        font_regular(11.0),
         if emerald {
             Palette::EMERALD_TEXT
         } else {

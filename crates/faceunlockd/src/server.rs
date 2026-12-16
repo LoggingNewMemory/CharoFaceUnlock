@@ -173,6 +173,30 @@ async fn handle_client<A: Authenticator + 'static>(
         IpcRequest::Ping => IpcResponse::Pong {
             version: env!("CARGO_PKG_VERSION").to_owned(),
         },
+        IpcRequest::ProfileInfo { username } => {
+            if !peer_policy.can_authenticate(peer_uid, &username) {
+                warn!(
+                    uid = peer_uid,
+                    pid = ?peer_pid,
+                    target = username,
+                    "Rejected cross-user profile query via SO_PEERCRED"
+                );
+                IpcResponse::AuthFailed {
+                    reason: AuthFailureReason::Unauthorized,
+                }
+            } else {
+                match tokio::task::spawn_blocking(move || authenticator.profile_info(&username))
+                    .await
+                {
+                    Ok(resp) => resp,
+                    Err(join_err) => IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::InternalError(format!(
+                            "profile query panicked: {join_err}"
+                        )),
+                    },
+                }
+            }
+        }
         IpcRequest::Authenticate(auth_req) => {
             if !peer_policy.can_authenticate(peer_uid, auth_req.username()) {
                 warn!(

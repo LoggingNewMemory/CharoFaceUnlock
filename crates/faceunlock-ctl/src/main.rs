@@ -71,6 +71,13 @@ fn main() -> ExitCode {
             commands::run_remove(&cli.data_dir, &username, glasses).map(|()| true)
         }
         Command::Ping => commands::run_ping(&cli.socket).map(|()| true),
+        Command::ImportAppearance {
+            username,
+            from,
+            glasses,
+        } => {
+            commands::run_import_appearance(&cli.data_dir, &username, &from, glasses).map(|()| true)
+        }
         Command::Auth {
             username,
             policy,

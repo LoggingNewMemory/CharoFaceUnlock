@@ -16,14 +16,17 @@
 
 //! Root `eframe::App` state controller for CharoFaceUnlock desktop dashboard.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use eframe::egui::{self, Color32, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use faceunlock_core::AuthPolicy;
+use faceunlock_core::{Appearance, AuthPolicy};
 
-use crate::camera_preview::{CameraPreviewController, PreviewSample};
+use crate::camera_preview::{
+    CameraMode, CameraPreviewController, EnrollmentHud, PreviewSample, list_v4l_devices,
+};
 use crate::system::{ActionResult, LiveAuthOutcome, SystemBackend, SystemSnapshot};
 use crate::theme::{
     Palette, PillTone, apply_theme, font_semibold, load_brand_icon_texture, nav_item,
@@ -46,9 +49,14 @@ pub enum AppCommand {
     RefreshSnapshot,
     TestLiveAuth,
     ToggleCameraPreview,
+    SelectCameraDevice(PathBuf),
+    StartEnrollment(Appearance),
+    CancelEnrollment,
+    RemoveProfile { glasses_only: bool },
     ApplyPamConfig,
+    DiscardPamEdits,
     RemoveAllPam,
-    LaunchEnroll { glasses_only: bool },
+    RestartDaemon,
 }
 
 /// Main desktop application state.
@@ -60,10 +68,13 @@ pub struct CharoGuiApp {
     pub pam_timeout_ms: u64,
     pub pam_toggles: Vec<bool>,
     pub pam_dirty: bool,
-    pub auth_in_progress: bool,
+    pub busy_action: bool,
+    pub confirm_delete_profile: bool,
     pub status_banner: Option<(PillTone, String)>,
+    pub available_cameras: Vec<PathBuf>,
     pub camera: CameraPreviewController,
     pub latest_preview: Option<PreviewSample>,
+    pub latest_enroll_hud: Option<EnrollmentHud>,
     pub preview_texture: Option<egui::TextureHandle>,
     brand_icon: Option<egui::TextureHandle>,
     tx: Sender<ActionResult>,
@@ -81,6 +92,7 @@ impl CharoGuiApp {
         let pam_timeout_ms = snapshot.pam_timeout_ms;
         let pam_toggles = snapshot.pam_services.iter().map(|s| s.enabled).collect();
         let (tx, rx) = mpsc::channel();
+        let available_cameras = list_v4l_devices();
 
         Self {
             backend,
@@ -90,10 +102,13 @@ impl CharoGuiApp {
             pam_timeout_ms,
             pam_toggles,
             pam_dirty: false,
-            auth_in_progress: false,
+            busy_action: false,
+            confirm_delete_profile: false,
             status_banner: None,
+            available_cameras,
             camera: CameraPreviewController::default(),
             latest_preview: None,
+            latest_enroll_hud: None,
             preview_texture: None,
             brand_icon,
             tx,
@@ -106,23 +121,34 @@ impl CharoGuiApp {
         self.pending_commands.push(cmd);
     }
 
+    fn stop_camera_and_clear(&mut self) {
+        if self.camera.is_running() {
+            self.camera.stop();
+        }
+        self.latest_preview = None;
+        self.latest_enroll_hud = None;
+        self.preview_texture = None;
+    }
+
     fn process_commands(&mut self, ctx: &egui::Context) {
         let cmds = std::mem::take(&mut self.pending_commands);
         for cmd in cmds {
             match cmd {
-                AppCommand::RefreshSnapshot => self.spawn_refresh(ctx.clone()),
+                AppCommand::RefreshSnapshot => {
+                    self.available_cameras = list_v4l_devices();
+                    self.spawn_refresh(ctx.clone());
+                }
                 AppCommand::TestLiveAuth => {
-                    // Release camera preview immediately so `faceunlockd` has exclusive V4L2 access.
-                    if self.camera.is_running() {
-                        self.camera.stop();
-                        self.latest_preview = None;
-                        self.preview_texture = None;
-                    }
-                    self.auth_in_progress = true;
-                    self.status_banner = Some((
-                        PillTone::Gold,
-                        "Look at the camera and blink to verify live authentication...".to_string(),
-                    ));
+                    self.stop_camera_and_clear();
+                    self.busy_action = true;
+                    let prompt = match self.selected_policy {
+                        AuthPolicy::Passive => "Scanning face (No Blink / Passive MiniFASNet)...",
+                        AuthPolicy::Blink => "Look at the camera and blink once...",
+                        AuthPolicy::PassiveAndBlink => {
+                            "Look at the camera and blink once (Passive + Blink)..."
+                        }
+                    };
+                    self.status_banner = Some((PillTone::Gold, prompt.to_string()));
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let user = self.snapshot.profile.username.clone();
@@ -138,13 +164,52 @@ impl CharoGuiApp {
                     });
                 }
                 AppCommand::ToggleCameraPreview => {
-                    if self.camera.is_running() {
-                        self.camera.stop();
-                        self.latest_preview = None;
-                        self.preview_texture = None;
+                    if self.camera.mode() == CameraMode::Preview {
+                        self.stop_camera_and_clear();
                     } else {
-                        self.camera.start(ctx.clone());
+                        self.camera.start_preview(ctx.clone());
                     }
+                }
+                AppCommand::SelectCameraDevice(dev) => {
+                    let was_preview = self.camera.mode() == CameraMode::Preview;
+                    self.camera.set_device(dev);
+                    self.latest_preview = None;
+                    self.preview_texture = None;
+                    if was_preview {
+                        self.camera.start_preview(ctx.clone());
+                    }
+                }
+                AppCommand::StartEnrollment(appearance) => {
+                    self.confirm_delete_profile = false;
+                    self.active_page = NavPage::FaceProfiles;
+                    self.status_banner = None;
+                    self.camera.start_enrollment(ctx.clone(), appearance);
+                }
+                AppCommand::CancelEnrollment => {
+                    self.stop_camera_and_clear();
+                    self.status_banner = Some((
+                        PillTone::Neutral,
+                        "Face enrollment cancelled; webcam released.".to_string(),
+                    ));
+                }
+                AppCommand::RemoveProfile { glasses_only } => {
+                    self.confirm_delete_profile = false;
+                    self.busy_action = true;
+                    self.status_banner = Some((
+                        PillTone::Gold,
+                        "Updating face profile via Polkit (pkexec)...".to_string(),
+                    ));
+                    let backend = Arc::clone(&self.backend);
+                    let tx = self.tx.clone();
+                    let user = self.snapshot.profile.username.clone();
+                    let ctx_clone = ctx.clone();
+                    thread::spawn(move || {
+                        let res = backend.remove_profile(&user, glasses_only);
+                        let _ = tx.send(ActionResult::CommandFeedback(res));
+                        let snap = backend.collect_snapshot();
+                        let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));
+                        ctx_clone.request_repaint();
+                    });
                 }
                 AppCommand::ApplyPamConfig => {
                     let selected_services: Vec<String> = self
@@ -160,6 +225,7 @@ impl CharoGuiApp {
                             }
                         })
                         .collect();
+                    self.busy_action = true;
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let policy = self.selected_policy;
@@ -167,38 +233,61 @@ impl CharoGuiApp {
                     let ctx_clone = ctx.clone();
                     self.status_banner = Some((
                         PillTone::Gold,
-                        "Applying PAM configuration via Polkit (pkexec)...".to_string(),
+                        "Syncing /etc/pam.d/* via Polkit (pkexec)...".to_string(),
                     ));
                     thread::spawn(move || {
                         let res = backend.apply_pam_config(policy, timeout_ms, &selected_services);
-                        let _ = tx.send(ActionResult::PamApplied(res));
+                        let _ = tx.send(ActionResult::CommandFeedback(res));
                         let snap = backend.collect_snapshot();
                         let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));
                         ctx_clone.request_repaint();
                     });
                 }
+                AppCommand::DiscardPamEdits => {
+                    self.selected_policy = self.snapshot.active_policy;
+                    self.pam_timeout_ms = self.snapshot.pam_timeout_ms;
+                    self.pam_toggles = self
+                        .snapshot
+                        .pam_services
+                        .iter()
+                        .map(|s| s.enabled)
+                        .collect();
+                    self.pam_dirty = false;
+                }
                 AppCommand::RemoveAllPam => {
+                    self.busy_action = true;
+                    self.status_banner = Some((
+                        PillTone::Gold,
+                        "Removing pam_faceunlock.so from /etc/pam.d/* via Polkit...".to_string(),
+                    ));
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let ctx_clone = ctx.clone();
                     thread::spawn(move || {
                         let res = backend.remove_all_pam();
-                        let _ = tx.send(ActionResult::PamApplied(res));
+                        let _ = tx.send(ActionResult::CommandFeedback(res));
                         let snap = backend.collect_snapshot();
                         let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));
                         ctx_clone.request_repaint();
                     });
                 }
-                AppCommand::LaunchEnroll { glasses_only } => {
-                    if self.camera.is_running() {
-                        self.camera.stop();
-                        self.latest_preview = None;
-                        self.preview_texture = None;
-                    }
-                    let res = self
-                        .backend
-                        .launch_enrollment(&self.snapshot.profile.username, glasses_only);
-                    let _ = self.tx.send(ActionResult::EnrollLaunched(res));
+                AppCommand::RestartDaemon => {
+                    self.stop_camera_and_clear();
+                    self.busy_action = true;
+                    self.status_banner = Some((
+                        PillTone::Gold,
+                        "Restarting faceunlockd.service via Polkit...".to_string(),
+                    ));
+                    let backend = Arc::clone(&self.backend);
+                    let tx = self.tx.clone();
+                    let ctx_clone = ctx.clone();
+                    thread::spawn(move || {
+                        let res = backend.restart_daemon();
+                        let _ = tx.send(ActionResult::CommandFeedback(res));
+                        let snap = backend.collect_snapshot();
+                        let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));
+                        ctx_clone.request_repaint();
+                    });
                 }
             }
         }
@@ -227,7 +316,7 @@ impl CharoGuiApp {
                     self.snapshot = snap;
                 }
                 ActionResult::LiveAuth(outcome) => {
-                    self.auth_in_progress = false;
+                    self.busy_action = false;
                     match outcome {
                         LiveAuthOutcome::Authenticated {
                             similarity,
@@ -246,39 +335,66 @@ impl CharoGuiApp {
                         }
                     }
                 }
-                ActionResult::PamApplied(res) => match res {
-                    Ok(msg) => {
-                        self.pam_dirty = false;
-                        self.status_banner = Some((PillTone::Emerald, msg));
+                ActionResult::CommandFeedback(res) => {
+                    self.busy_action = false;
+                    match res {
+                        Ok(msg) => {
+                            self.pam_dirty = false;
+                            self.status_banner = Some((PillTone::Emerald, msg));
+                        }
+                        Err(err) => {
+                            self.status_banner = Some((PillTone::Error, err));
+                        }
                     }
-                    Err(err) => {
-                        self.status_banner = Some((PillTone::Error, err));
-                    }
-                },
-                ActionResult::EnrollLaunched(res) => match res {
-                    Ok(msg) => self.status_banner = Some((PillTone::Emerald, msg)),
-                    Err(err) => self.status_banner = Some((PillTone::Error, err)),
-                },
+                }
             }
         }
 
-        // Sync latest camera frame texture if live preview is active.
-        if self.camera.is_running()
-            && let Some(sample) = self.camera.latest_sample()
-        {
-            match self.preview_texture {
-                Some(ref mut tex) => {
-                    tex.set(sample.image.clone(), egui::TextureOptions::LINEAR);
+        // Check if an in-app enrollment finished capturing all 5 poses and commit it via Polkit.
+        if let Some((appearance, entries)) = self.camera.take_completed_enrollment() {
+            self.latest_preview = None;
+            self.latest_enroll_hud = None;
+            self.preview_texture = None;
+            self.busy_action = true;
+            self.status_banner = Some((
+                PillTone::Gold,
+                format!(
+                    "Captured {} '{}' embeddings — saving to profile via Polkit...",
+                    entries.len(),
+                    appearance
+                ),
+            ));
+            let backend = Arc::clone(&self.backend);
+            let tx = self.tx.clone();
+            let user = self.snapshot.profile.username.clone();
+            let ctx_clone = ctx.clone();
+            thread::spawn(move || {
+                let res = backend.commit_enrolled_appearance(&user, appearance, &entries);
+                let _ = tx.send(ActionResult::CommandFeedback(res));
+                let snap = backend.collect_snapshot();
+                let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));
+                ctx_clone.request_repaint();
+            });
+        }
+
+        // Sync live camera frame & enrollment HUD if worker is active.
+        if self.camera.is_running() {
+            self.latest_enroll_hud = self.camera.enrollment_hud();
+            if let Some(sample) = self.camera.latest_sample() {
+                match self.preview_texture {
+                    Some(ref mut tex) => {
+                        tex.set(sample.image.clone(), egui::TextureOptions::LINEAR);
+                    }
+                    None => {
+                        self.preview_texture = Some(ctx.load_texture(
+                            "v4l2_camera_preview",
+                            sample.image.clone(),
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
                 }
-                None => {
-                    self.preview_texture = Some(ctx.load_texture(
-                        "v4l2_camera_preview",
-                        sample.image.clone(),
-                        egui::TextureOptions::LINEAR,
-                    ));
-                }
+                self.latest_preview = Some(sample);
             }
-            self.latest_preview = Some(sample);
         }
     }
 

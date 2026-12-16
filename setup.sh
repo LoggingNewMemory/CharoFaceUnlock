@@ -26,6 +26,7 @@ ALL_CANDIDATE_SERVICES=("kde" "polkit-1" "sudo" "plasmalogin" "sddm")
 MODE=""
 TIMEOUT_MS="5000"
 SERVICES_CSV=""
+SYNC_SERVICES=false
 SKIP_INSTALL=false
 REMOVE_PAM=false
 NON_INTERACTIVE=false
@@ -42,6 +43,7 @@ Options:
                           Liveness mode written to PAM configs
   --timeout <ms>          PAM face unlock timeout in ms (default: 5000)
   --services <list>       Comma-separated PAM services (e.g. kde,polkit-1,sudo)
+  --sync-services         Also remove pam_faceunlock.so from any unselected PAM services
   --skip-install          Skip running packaging/install.sh (only update PAM files)
   --remove-pam            Remove pam_faceunlock.so from all configured PAM files
   -y, --yes               Non-interactive mode
@@ -67,6 +69,10 @@ while [[ $# -gt 0 ]]; do
         --services)
             SERVICES_CSV="${2:-}"
             shift 2
+            ;;
+        --sync-services)
+            SYNC_SERVICES=true
+            shift
             ;;
         --skip-install)
             SKIP_INSTALL=true
@@ -148,6 +154,9 @@ set_kde_face_config() {
     fi
 
     local target_user="${SUDO_USER:-}"
+    if [[ -z "${target_user}" && -n "${PKEXEC_UID:-}" ]]; then
+        target_user="$(id -nu "${PKEXEC_UID}" 2>/dev/null || true)"
+    fi
     if [[ -z "${target_user}" || "${target_user}" == "root" ]]; then
         echo "  [NOTE]     Run as your user: kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face ${enabled}"
         return 0
@@ -480,6 +489,27 @@ for svc in "${SELECTED_SERVICES[@]}"; do
     svc_trimmed="${svc// /}"
     [[ -n "${svc_trimmed}" ]] && apply_to_pam_service "${svc_trimmed}" "${PAM_LINE}"
 done
+
+if [[ "${SYNC_SERVICES}" == true ]]; then
+    for candidate in "${ALL_CANDIDATE_SERVICES[@]}"; do
+        is_selected=false
+        for svc in "${SELECTED_SERVICES[@]}"; do
+            svc_trimmed="${svc// /}"
+            if [[ "${svc_trimmed}" == "${candidate}" ]] || { [[ "${candidate}" == "kde" && "${svc_trimmed}" == "kde-face" ]]; }; then
+                is_selected=true
+                break
+            fi
+        done
+        if [[ "${is_selected}" == false ]]; then
+            remove_from_pam_service "${candidate}"
+            if [[ "${candidate}" == "kde" && -f "${PAM_DIR}/kde-face" ]] && grep -q 'pam_faceunlock\.so' "${PAM_DIR}/kde-face"; then
+                rm -f "${PAM_DIR}/kde-face"
+                echo "  [REMOVED]  ${PAM_DIR}/kde-face"
+                set_kde_face_config "false"
+            fi
+        fi
+    done
+fi
 
 echo ""
 echo "Setup complete! Re-run 'sudo ./setup.sh' anytime to switch modes or remove PAM entries."

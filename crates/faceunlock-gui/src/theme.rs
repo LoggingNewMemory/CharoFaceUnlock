@@ -341,6 +341,7 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
         *on = !*on;
         response.mark_changed();
     }
+    response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
         let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
@@ -362,20 +363,27 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
-/// Renders a selectable radio card matching the Anti-Spoofing Liveness Mode section.
+/// Renders a fully clickable selectable radio card matching the Anti-Spoofing Liveness Mode section.
 pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Response {
+    let id = ui.scope_id().with(("radio_mode_card", title));
+    let hovered_prev = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+
     let fill = if selected {
         Palette::GOLD_BG_SELECTED
+    } else if hovered_prev {
+        Palette::SURFACE_CONTAINER
     } else {
         Palette::SURFACE_LOW
     };
     let stroke = if selected {
         Stroke::new(1.5, Palette::GOLD_HIGHLIGHT)
+    } else if hovered_prev {
+        Stroke::new(1.0, Palette::OUTLINE_VARIANT)
     } else {
         Stroke::new(1.0, Palette::OUTLINE_SOFT)
     };
 
-    let response = Frame::new()
+    let inner = Frame::new()
         .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(12))
@@ -400,28 +408,39 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
 
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(
-                        RichText::new(title)
-                            .font(font_semibold(13.5))
-                            .color(Palette::TEXT_PRIMARY),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(title)
+                                .font(font_semibold(13.5))
+                                .color(Palette::TEXT_PRIMARY),
+                        )
+                        .selectable(false),
                     );
-                    ui.label(
-                        RichText::new(description)
-                            .font(font_regular(12.0))
-                            .color(Palette::TEXT_SECONDARY),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(description)
+                                .font(font_regular(12.0))
+                                .color(Palette::TEXT_SECONDARY),
+                        )
+                        .selectable(false)
+                        .wrap(),
                     );
                 });
             });
-        })
-        .response;
+        });
 
-    response.interact(Sense::click())
+    let response = ui
+        .interact(inner.response.rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.ctx().data_mut(|d| d.insert_temp(id, response.hovered()));
+    response
 }
 
 /// Renders a left-rail navigation button with espresso active pill and subtle custom dot/bar indicator.
 pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
     let desired = Vec2::new(ui.available_width(), 38.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
         let fill = if active {

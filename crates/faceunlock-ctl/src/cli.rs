@@ -155,6 +155,20 @@ pub enum Command {
     /// Ping the running `faceunlockd` daemon over its Unix Domain Socket.
     Ping,
 
+    /// Import a serialized appearance batch captured by `faceunlock-gui` into the user's profile.
+    ImportAppearance {
+        /// Linux username to update.
+        username: String,
+
+        /// Path to the serialized `EnrolledEmbedding` batch file.
+        #[arg(long)]
+        from: PathBuf,
+
+        /// Store imported vectors under the 'with glasses' appearance instead of standard.
+        #[arg(long)]
+        glasses: bool,
+    },
+
     /// Request live authentication from the running `faceunlockd` daemon over IPC.
     Auth {
         /// Enrolled username to authenticate.

@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use faceunlock_core::{AuthFailureReason, AuthPolicy, AuthRequest, IpcResponse, ProfileStore};
+use faceunlock_core::{
+    Appearance, AuthFailureReason, AuthPolicy, AuthRequest, IpcResponse, ProfileStore,
+};
 use faceunlock_vision::{
     BlinkConfig, BlinkVerifier, CameraConfig, FaceDetector, FaceEmbedder, FaceMeshConfig,
     FaceMeshDetector, FrameSource, InferenceConfig, LandmarkDetector, LivenessDetector,
@@ -33,6 +35,18 @@ const LOW_LIGHT_ABORT_FRAMES: usize = 3;
 /// Contract decoupling the async IPC server from concrete camera/ONNX inference.
 pub trait Authenticator: Send + Sync {
     fn authenticate(&self, request: &AuthRequest) -> IpcResponse;
+
+    /// Returns non-sensitive enrollment metadata for `username`.
+    fn profile_info(&self, username: &str) -> IpcResponse {
+        IpcResponse::ProfileInfo {
+            username: username.to_owned(),
+            enrolled: false,
+            standard_vectors: 0,
+            glasses_vectors: 0,
+            total_vectors: 0,
+            created_unix_secs: None,
+        }
+    }
 }
 
 /// Runtime thresholds for [`VisionAuthenticator`].
@@ -128,6 +142,27 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
 }
 
 impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
+    fn profile_info(&self, username: &str) -> IpcResponse {
+        match self.store.load(username) {
+            Ok(profile) => IpcResponse::ProfileInfo {
+                username: profile.username().to_owned(),
+                enrolled: true,
+                standard_vectors: profile.count_for_appearance(Appearance::Standard),
+                glasses_vectors: profile.count_for_appearance(Appearance::WithGlasses),
+                total_vectors: profile.entries().len(),
+                created_unix_secs: Some(profile.created_unix_secs()),
+            },
+            Err(_) => IpcResponse::ProfileInfo {
+                username: username.to_owned(),
+                enrolled: false,
+                standard_vectors: 0,
+                glasses_vectors: 0,
+                total_vectors: 0,
+                created_unix_secs: None,
+            },
+        }
+    }
+
     fn authenticate(&self, request: &AuthRequest) -> IpcResponse {
         let started = Instant::now();
         let username = request.username();
