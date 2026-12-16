@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use faceunlock_core::{BoundingBox, Embedding, FaceDetection};
+use faceunlock_core::{BoundingBox, Embedding, FaceDetection, FaceMesh468};
 
 use crate::error::VisionError;
 use crate::frame::Frame;
@@ -145,6 +145,16 @@ pub trait LivenessDetector {
 pub trait FaceEmbedder {
     /// Extracts a unit-normalized identity [`Embedding`] from an aligned `112x112` RGB face.
     fn extract(&mut self, aligned_face: &Frame) -> Result<Embedding, VisionError>;
+}
+
+/// Abstraction over a 468-point 3D facial landmark detector (MediaPipe FaceMesh).
+pub trait LandmarkDetector {
+    /// Predicts 468 dense facial keypoints in image pixel coordinates for `detection`.
+    fn detect_landmarks(
+        &mut self,
+        frame: &Frame,
+        detection: &FaceDetection,
+    ) -> Result<FaceMesh468, VisionError>;
 }
 
 #[cfg(test)]

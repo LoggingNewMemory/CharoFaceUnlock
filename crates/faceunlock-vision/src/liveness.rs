@@ -217,14 +217,28 @@ impl MiniFasNetEnsemble {
     pub fn is_empty(&self) -> bool {
         self.models.is_empty()
     }
+
+    /// Runs each member model individually and returns `(scale, LivenessScore)` pairs,
+    /// useful for inspecting per-scale (`2.7x` vs `4.0x`) anti-spoofing diagnostics.
+    pub fn assess_each(
+        &mut self,
+        frame: &Frame,
+        bbox: &BoundingBox,
+    ) -> Result<Vec<(f32, LivenessScore)>, VisionError> {
+        let mut results = Vec::with_capacity(self.models.len());
+        for model in &mut self.models {
+            let scale = model.scale();
+            let score = model.assess(frame, bbox)?;
+            results.push((scale, score));
+        }
+        Ok(results)
+    }
 }
 
 impl LivenessDetector for MiniFasNetEnsemble {
     fn assess(&mut self, frame: &Frame, bbox: &BoundingBox) -> Result<LivenessScore, VisionError> {
-        let mut scores = Vec::with_capacity(self.models.len());
-        for model in &mut self.models {
-            scores.push(model.assess(frame, bbox)?);
-        }
+        let per_model = self.assess_each(frame, bbox)?;
+        let scores: Vec<LivenessScore> = per_model.into_iter().map(|(_, s)| s).collect();
         LivenessScore::average(&scores)
     }
 }
@@ -238,7 +252,9 @@ struct CropRoi {
     y2: usize,
 }
 
-/// Computes the expanded crop region matching Silent-Face-Anti-Spoofing's `CropImage::get_new_box`.
+/// Computes a square (`1:1`) expanded crop region centered on `bbox` with side length
+/// `max(box_w, box_h) * scale`, clamped and shifted within frame bounds so resizing to
+/// `80x80` preserves aspect ratio and maximizes horizontal/vertical context (screen bezel/edges).
 fn compute_scaled_crop(
     img_w: u32,
     img_h: u32,
@@ -256,15 +272,14 @@ fn compute_scaled_crop(
     let max_x = (img_w - 1) as f32;
     let max_y = (img_h - 1) as f32;
 
-    let effective_scale = (max_y / box_h).min((max_x / box_w).min(scale));
-    let new_w = box_w * effective_scale;
-    let new_h = box_h * effective_scale;
+    let max_side = max_x.min(max_y);
+    let side = (box_w.max(box_h) * scale).min(max_side);
 
     let center = bbox.center();
-    let mut x1 = center.x - new_w * 0.5;
-    let mut y1 = center.y - new_h * 0.5;
-    let mut x2 = center.x + new_w * 0.5;
-    let mut y2 = center.y + new_h * 0.5;
+    let mut x1 = center.x - side * 0.5;
+    let mut y1 = center.y - side * 0.5;
+    let mut x2 = center.x + side * 0.5;
+    let mut y2 = center.y + side * 0.5;
 
     if x1 < 0.0 {
         x2 -= x1;
@@ -363,17 +378,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scaled_crop_shifts_back_inside_bounds() {
-        // Face near top-left corner of a 640x480 frame
-        let bbox = BoundingBox::new(10.0, 10.0, 100.0, 100.0);
+    fn scaled_crop_is_square_and_shifts_back_inside_bounds() {
+        // Tall rectangular YuNet face box near top-left corner of a 640x480 frame
+        let bbox = BoundingBox::new(10.0, 10.0, 80.0, 110.0);
         let roi = compute_scaled_crop(640, 480, &bbox, MINIFASNET_V2_SCALE).unwrap();
 
         assert_eq!(roi.x1, 0);
         assert_eq!(roi.y1, 0);
         assert!(roi.x2 <= 639);
         assert!(roi.y2 <= 479);
-        assert!((roi.x2 - roi.x1) >= 260);
-        assert!((roi.y2 - roi.y1) >= 260);
+        let roi_w = roi.x2 - roi.x1;
+        let roi_h = roi.y2 - roi.y1;
+        assert!(
+            roi_w.abs_diff(roi_h) <= 1,
+            "crop should be 1:1 square, got {roi_w}x{roi_h}"
+        );
+        assert!(roi_w >= 295);
     }
 
     #[test]

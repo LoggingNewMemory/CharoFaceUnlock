@@ -17,9 +17,11 @@
 pub mod embedding;
 pub mod error;
 pub mod geometry;
+pub mod landmarks;
 pub mod math;
 
 pub use embedding::{EMBEDDING_DIM, Embedding};
 pub use error::CoreError;
 pub use geometry::{BoundingBox, FaceDetection, FaceLandmarks5, Point2D};
+pub use landmarks::{FACEMESH_LANDMARK_COUNT, FaceMesh468};
 pub use math::{ARCFACE_REF_112, Affine2x3, cosine_similarity, l2_normalize};

@@ -16,10 +16,12 @@
 
 use std::path::PathBuf;
 
-use faceunlock_core::{BoundingBox, EMBEDDING_DIM};
+use faceunlock_core::{
+    BoundingBox, EMBEDDING_DIM, FACEMESH_LANDMARK_COUNT, FaceDetection, FaceLandmarks5,
+};
 use faceunlock_vision::{
-    FaceEmbedder, Frame, InferenceConfig, LivenessDetector, MiniFasNetEnsemble,
-    MobileFaceNetConfig, MobileFaceNetEmbedder,
+    FaceEmbedder, FaceMeshConfig, FaceMeshDetector, Frame, InferenceConfig, LandmarkDetector,
+    LivenessDetector, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder,
 };
 
 fn models_dir() -> PathBuf {
@@ -72,7 +74,6 @@ fn mobilefacenet_loads_and_extracts_normalized_512d_embedding() {
     let mut embedder = MobileFaceNetEmbedder::from_file(&model, MobileFaceNetConfig::default())
         .expect("MobileFaceNet model should load cleanly");
 
-    // Create two distinct synthetic 112x112 patterns and verify L2 norm == 1 and repeatability.
     let mut pattern_a = Vec::with_capacity(112 * 112 * 3);
     for y in 0..112u8 {
         for x in 0..112u8 {
@@ -95,4 +96,40 @@ fn mobilefacenet_loads_and_extracts_normalized_512d_embedding() {
         (emb1.similarity(&emb2).unwrap() - 1.0).abs() < 1e-5,
         "identical inputs should yield identical embeddings"
     );
+}
+
+#[test]
+fn facemesh_loads_and_extracts_468_landmarks_and_ear() {
+    let model = models_dir().join("facemesh.onnx");
+    if !model.exists() {
+        eprintln!(
+            "Skipping FaceMesh test: model missing at {}",
+            model.display()
+        );
+        return;
+    }
+
+    let mut detector = FaceMeshDetector::from_file(&model, FaceMeshConfig::default())
+        .expect("FaceMesh model should load cleanly");
+    assert_eq!(detector.input_size(), 192);
+
+    let frame = Frame::from_rgb(640, 480, vec![140u8; 640 * 480 * 3]).unwrap();
+    let detection = FaceDetection {
+        bbox: BoundingBox::new(220.0, 140.0, 200.0, 200.0),
+        landmarks: FaceLandmarks5::from_array([
+            [280.0, 210.0],
+            [360.0, 210.0],
+            [320.0, 250.0],
+            [290.0, 290.0],
+            [350.0, 290.0],
+        ]),
+        score: 0.95,
+    };
+    let mesh = detector
+        .detect_landmarks(&frame, &detection)
+        .expect("FaceMesh inference should succeed");
+
+    assert_eq!(mesh.as_slice().len(), FACEMESH_LANDMARK_COUNT);
+    let ear = mesh.average_ear();
+    assert!(ear.is_finite() && ear >= 0.0, "expected valid EAR, got {ear}");
 }
