@@ -149,6 +149,10 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+## Credits
+
+- `@TPSoe0D8xH76870` - Icon Picture
+
 ## License
 
 CharoFaceUnlock is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for details.
