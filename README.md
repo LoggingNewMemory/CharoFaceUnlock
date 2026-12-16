@@ -32,7 +32,21 @@ CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a ligh
 
 ## Quick Start
 
-### 1. Clone and download ONNX models
+### One-Command Automated Install
+
+```bash
+git clone https://github.com/KanaWesleyYamada/CharoFaceUnlock.git
+cd CharoFaceUnlock
+./Install.sh
+```
+
+`Install.sh` downloads and SHA-256 verifies all 5 ONNX models (~19 MB), compiles the Rust workspace in release mode, installs `faceunlockd`, `faceunlock-ctl`, `faceunlock-gui` (with desktop icon/launcher), and `pam_faceunlock.so`, configures Linux-PAM, and offers first-time face enrollment.
+
+*(Run `./Install.sh --skip-pam --skip-enroll` later to rebuild and update installed binaries/daemon without changing `/etc/pam.d/*`.)*
+
+### Manual Step-by-Step Setup
+
+#### 1. Download ONNX models
 
 The repository does not track binary `.onnx` weights. Run `download_model.sh` to fetch all 5 required models (~19 MB total) and verify their SHA-256 checksums:
 
