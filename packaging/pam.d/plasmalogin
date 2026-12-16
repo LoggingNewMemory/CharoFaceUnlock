@@ -6,7 +6,7 @@
 # (press Enter on the login screen while looking at the camera).
 # Note: skipping password auth means encrypted KWallet will not auto-unlock on boot.
 
-auth       sufficient   pam_faceunlock.so timeout=5000 blink
+auth       sufficient   pam_faceunlock.so timeout=5000 policy=passive-and-blink
 auth       include      system-login
 -auth      optional     pam_gnome_keyring.so
 -auth      optional     pam_kwallet5.so

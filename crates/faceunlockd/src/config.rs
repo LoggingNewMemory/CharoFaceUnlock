@@ -60,8 +60,8 @@ pub struct DaemonCli {
     #[arg(long, default_value = "/dev/video0")]
     pub device: PathBuf,
 
-    /// Liveness policy (`blink`, `passive`, or `passive-and-blink`).
-    #[arg(long, value_enum, default_value_t = PolicyArg::Blink)]
+    /// Liveness policy (`passive-and-blink`, `blink`, or `passive`).
+    #[arg(long, value_enum, default_value_t = PolicyArg::PassiveAndBlink)]
     pub policy: PolicyArg,
 
     /// Minimum cosine similarity threshold for authentication match (default: 0.60).

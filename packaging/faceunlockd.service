@@ -5,7 +5,7 @@ Before=display-manager.service plasmalogin.service sddm.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/faceunlockd --policy blink
+ExecStart=/usr/bin/faceunlockd --policy passive-and-blink
 Restart=on-failure
 RestartSec=2
 User=root

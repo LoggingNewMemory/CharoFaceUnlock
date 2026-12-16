@@ -103,14 +103,14 @@ You can set the mode per PAM service via `sudo ./setup.sh` or directly on the `p
 
 | Mode | PAM argument | Security | UX |
 | --- | --- | --- | --- |
-| **Blink** (recommended) | `blink` | Blocks printed photos and phone screens (requires live symmetrical blink) | Natural blink once while looking at the camera |
+| **Passive + Blink** (recommended) | `policy=passive-and-blink` | Strongest layered protection: MiniFASNet texture/context check + live symmetrical blink (blocks photos and handheld video replays) | Natural blink once while looking at the camera |
+| **Blink** | `blink` | Blocks printed photos and static phone screens via live symmetrical blink (more tolerant of heavy monitor glare on eyeglasses) | Natural blink once while looking at the camera |
 | **No Blink** | `noblink` | Passive MiniFASNet texture/context check only (can be fooled by bright close-up OLED phone photos) | Completely hands-free (~0.5–0.8 s) |
-| **Passive + Blink** | `policy=passive-and-blink` | Strictest (both MiniFASNet and live blink must pass) | Can be sensitive to strong monitor glare on eyeglasses |
 
 Example PAM line in `/etc/pam.d/kde`:
 
 ```pam
-auth       sufficient   pam_faceunlock.so timeout=5000 blink
+auth       sufficient   pam_faceunlock.so timeout=5000 policy=passive-and-blink
 ```
 
 Supported PAM module arguments:

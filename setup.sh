@@ -216,14 +216,14 @@ apply_to_pam_service() {
 prompt_liveness_mode() {
     echo ""
     echo "Select liveness mode for PAM authentication:"
-    echo "  1) blink             — require eye-point blink (photo-proof, recommended)"
-    echo "  2) noblink           — hands-free passive MiniFASNet only (no blink)"
-    echo "  3) passive-and-blink — require both MiniFASNet + blink"
+    echo "  1) passive-and-blink — MiniFASNet + eye-point blink (layered protection, recommended)"
+    echo "  2) blink             — eye-point blink only (photo-proof, glare-tolerant)"
+    echo "  3) noblink           — hands-free passive MiniFASNet only (no blink)"
     read -r -p "Choice [1-3] (default: 1): " choice
     case "${choice:-1}" in
-        1) MODE="blink" ;;
-        2) MODE="noblink" ;;
-        3) MODE="passive-and-blink" ;;
+        1) MODE="passive-and-blink" ;;
+        2) MODE="blink" ;;
+        3) MODE="noblink" ;;
         *)
             echo "Invalid choice: ${choice}" >&2
             exit 2
@@ -360,7 +360,7 @@ fi
 
 if [[ -z "${MODE}" ]]; then
     if [[ "${NON_INTERACTIVE}" == true ]]; then
-        MODE="blink"
+        MODE="passive-and-blink"
     else
         prompt_liveness_mode
     fi

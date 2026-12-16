@@ -126,8 +126,8 @@ pub enum Command {
         /// Enrolled username to verify against.
         username: String,
 
-        /// Anti-spoofing policy (`blink`, `passive`, or `passive-and-blink`).
-        #[arg(long, value_enum, default_value_t = PolicyArg::Blink)]
+        /// Anti-spoofing policy (`passive-and-blink`, `blink`, or `passive`).
+        #[arg(long, value_enum, default_value_t = PolicyArg::PassiveAndBlink)]
         policy: PolicyArg,
 
         /// Minimum cosine similarity threshold for a match (default: 0.60).
