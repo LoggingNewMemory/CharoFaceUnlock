@@ -980,34 +980,6 @@ fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
     }
 
     render_appearances_card(app, ui);
-    ui.add_space(16.0);
-
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.label(
-            RichText::new("5-Angle + Glasses Enrollment Workflow")
-                .font(font_semibold(15.5))
-                .color(Palette::TEXT_PRIMARY),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!(
-                "Profile storage: {} (UID {}, mode 0600, root-owned).",
-                app.snapshot.profile.profile_path.display(),
-                app.snapshot.profile.uid
-            ))
-            .font(font_regular(11.5))
-            .color(Palette::TEXT_MUTED),
-        );
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(
-                "Enrollment runs live directly inside this window: framing + passive liveness check, symmetrical blink challenge, and 5-angle capture (Center, Up, Down, Left, Right). When complete, embeddings are saved atomically via Polkit.",
-            )
-            .font(font_regular(13.0))
-            .color(Palette::TEXT_SECONDARY),
-        );
-    });
 }
 
 fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {

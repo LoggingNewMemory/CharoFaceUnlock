@@ -84,8 +84,6 @@ pub struct ModelStatus {
 #[derive(Debug, Clone)]
 pub struct ProfileSummary {
     pub username: String,
-    pub uid: u32,
-    pub profile_path: PathBuf,
     pub profile_exists: bool,
     pub standard_vectors: usize,
     pub glasses_vectors: usize,
@@ -218,8 +216,6 @@ impl LinuxSystemBackend {
                 total_vectors,
                 created_unix_secs,
             } => Some(ProfileSummary {
-                uid: unsafe { libc::geteuid() },
-                profile_path: PathBuf::from(DEFAULT_USERS_DIR).join(format!("{username}.bin")),
                 username,
                 profile_exists: enrolled,
                 standard_vectors,
@@ -367,14 +363,10 @@ impl LinuxSystemBackend {
         }
 
         // 2. Fallback to direct file read (works when running as root or with custom local dir).
-        let uid = unsafe { libc::geteuid() };
-        let profile_path = PathBuf::from(DEFAULT_USERS_DIR).join(format!("{username}.bin"));
         let store = BinaryFileProfileStore::new(DEFAULT_USERS_DIR);
         if let Ok(profile) = store.load(&username) {
             return ProfileSummary {
                 username,
-                uid,
-                profile_path,
                 profile_exists: true,
                 standard_vectors: profile.count_for_appearance(Appearance::Standard),
                 glasses_vectors: profile.count_for_appearance(Appearance::WithGlasses),
@@ -385,8 +377,6 @@ impl LinuxSystemBackend {
 
         ProfileSummary {
             username,
-            uid,
-            profile_path,
             profile_exists: false,
             standard_vectors: 0,
             glasses_vectors: 0,
