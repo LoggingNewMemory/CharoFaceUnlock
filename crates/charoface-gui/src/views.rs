@@ -91,41 +91,34 @@ fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) {
 fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        let device_str = app.camera.device_display();
         let preview_running = app.camera.mode() == CameraMode::Preview;
         let mut toggle_preview = false;
+        let row_w = ui.available_width();
 
-        split_row(
-            ui,
+        ui.allocate_ui_with_layout(
+            Vec2::new(row_w, 30.0),
+            egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(
-                        RichText::new("V4L2 Camera & Verification Preview")
-                            .font(font_semibold(15.5))
-                            .color(Palette::TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new(format!("{device_str} · 640x480 YUYV · 30 fps"))
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
-                    );
+                ui.label(
+                    RichText::new("V4L2 Camera & Verification Preview")
+                        .font(font_semibold(15.5))
+                        .color(Palette::TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let preview_label = if preview_running {
+                        "Stop Preview"
+                    } else {
+                        "Live Preview"
+                    };
+                    if ui
+                        .add_enabled_ui(!app.busy_action, |ui| secondary_button(ui, preview_label))
+                        .inner
+                        .clicked()
+                    {
+                        toggle_preview = true;
+                    }
                 });
-            },
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let preview_label = if preview_running {
-                    "Stop Preview"
-                } else {
-                    "Live Preview"
-                };
-                if ui
-                    .add_enabled_ui(!app.busy_action, |ui| secondary_button(ui, preview_label))
-                    .inner
-                    .clicked()
-                {
-                    toggle_preview = true;
-                }
             },
         );
         if toggle_preview {
