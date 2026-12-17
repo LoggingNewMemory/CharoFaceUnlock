@@ -289,7 +289,6 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                     awaiting_glasses_removal: hud.awaiting_glasses_removal,
                     glasses_clear_frames: hud.glasses_clear_frames,
                     glasses_clear_required: hud.glasses_clear_required,
-                    mesh_dots: &hud.mesh_dots,
                     time_secs,
                 },
             );

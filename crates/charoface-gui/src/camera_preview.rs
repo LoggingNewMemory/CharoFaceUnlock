@@ -59,8 +59,6 @@ pub struct EnrollmentHud {
     pub pose_counts: [usize; 5],
     pub frames_per_pose: usize,
     pub blink_stage: bool,
-    /// Normalized `[0.0, 1.0]` mirrored aperture coordinates of live facial mesh tracking dots.
-    pub mesh_dots: Vec<(f32, f32)>,
     pub completed: Option<Vec<EnrolledEmbedding>>,
 }
 
@@ -78,7 +76,6 @@ impl EnrollmentHud {
             pose_counts: [0; 5],
             frames_per_pose,
             blink_stage: false,
-            mesh_dots: Vec::new(),
             completed: None,
         }
     }
@@ -599,23 +596,6 @@ impl CameraPreviewController {
 
                 let (crop_cx, crop_cy, crop_side) =
                     face_viewport.update(width, height, session.last_face_bbox());
-
-                // Map live facial mesh points into mirrored `[0.0, 1.0]` aperture coordinates.
-                if let Ok(mut guard) = hud_arc.lock()
-                    && let Some(hud) = guard.as_mut()
-                {
-                    let x0 = crop_cx - crop_side * 0.5;
-                    let y0 = crop_cy - crop_side * 0.5;
-                    let inv_side = 1.0 / crop_side.max(1.0);
-                    hud.mesh_dots.clear();
-                    for pt in session.last_mesh_dots() {
-                        let nx = 1.0 - (pt.x - x0) * inv_side;
-                        let ny = (pt.y - y0) * inv_side;
-                        if (0.06..=0.94).contains(&nx) && (0.06..=0.94).contains(&ny) {
-                            hud.mesh_dots.push((nx, ny));
-                        }
-                    }
-                }
 
                 let color_img = mirrored_square_aperture(
                     frame.as_rgb(),

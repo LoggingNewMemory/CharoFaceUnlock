@@ -490,7 +490,7 @@ pub fn split_row(ui: &mut Ui, add_left: impl FnOnce(&mut Ui), add_right: impl Fn
 }
 
 /// State passed into [`draw_radial_enrollment_ring`].
-pub struct RadialRingState<'a> {
+pub struct RadialRingState {
     pub morph_t: f32,
     pub display_progress: f32,
     pub active_pose: Option<faceunlock_core::PoseTarget>,
@@ -498,7 +498,6 @@ pub struct RadialRingState<'a> {
     pub awaiting_glasses_removal: bool,
     pub glasses_clear_frames: usize,
     pub glasses_clear_required: usize,
-    pub mesh_dots: &'a [(f32, f32)],
     pub time_secs: f64,
 }
 
@@ -548,14 +547,14 @@ fn draw_arc(
     }
 }
 
-/// Draws the OnePlus-style square-to-circle enrollment frame overlay: subtle glowing facial
-/// tracking dots across the face and a crisp clockwise circular progress ring hugging the circle.
+/// Draws the square-to-circle enrollment frame overlay with a crisp clockwise circular
+/// progress ring hugging the circle.
 pub fn draw_radial_enrollment_ring(
     painter: &egui::Painter,
     aperture_rect: egui::Rect,
     aperture_radius: f32,
     corner_radius: u8,
-    state: &RadialRingState<'_>,
+    state: &RadialRingState,
 ) {
     use faceunlock_core::PoseTarget;
 
@@ -565,39 +564,7 @@ pub fn draw_radial_enrollment_ring(
     let track_w = 5.0;
     let top_rad = -std::f32::consts::FRAC_PI_2;
 
-    // 1. Subtle glowing facial tracking dots (fade in once morphed into circle & scanning)
-    if morph > 0.45 && !state.mesh_dots.is_empty() && !state.awaiting_glasses_removal {
-        let base_fade = ((morph - 0.45) / 0.55).clamp(0.0, 1.0);
-        // Stronger shimmer as scan nears completion
-        let completion_boost = 0.55 + 0.45 * state.display_progress.clamp(0.0, 1.0);
-        let scan_y = ((state.time_secs as f32 * 0.85) % 1.5) - 0.25;
-        let max_dot_r = aperture_radius - 6.0;
-
-        for (idx, &(nx, ny)) in state.mesh_dots.iter().enumerate() {
-            let pos = Pos2::new(
-                aperture_rect.left() + nx * aperture_rect.width(),
-                aperture_rect.top() + ny * aperture_rect.height(),
-            );
-            if pos.distance(center) > max_dot_r {
-                continue;
-            }
-            let wave = (1.0 - ((ny - scan_y).abs() / 0.28)).clamp(0.0, 1.0);
-            let twinkle = 0.72 + 0.28 * ((state.time_secs as f32 * 5.0 + idx as f32 * 0.9).sin());
-            let alpha =
-                (base_fade * completion_boost * (0.45 + 0.55 * wave) * twinkle).clamp(0.0, 0.95);
-            let dot_col = if wave > 0.45 {
-                Color32::from_rgba_unmultiplied(245, 255, 250, (alpha * 255.0) as u8)
-            } else {
-                with_alpha(Palette::EMERALD_TINT, alpha)
-            };
-            let glow_col = with_alpha(Palette::EMERALD_DOT, alpha * 0.35);
-            let r = 1.5 + wave * 0.9;
-            painter.circle_filled(pos, r + 1.6, glow_col);
-            painter.circle_filled(pos, r, dot_col);
-        }
-    }
-
-    // 2. Crisp frame border while in rounded-square framing mode (fades out as circle ring takes over)
+    // 1. Crisp frame border while in rounded-square framing mode (fades out as circle ring takes over)
     let square_alpha = (1.0 - (morph - 0.35).max(0.0) / 0.55).clamp(0.0, 1.0);
     if square_alpha > 0.02 {
         painter.rect_stroke(
