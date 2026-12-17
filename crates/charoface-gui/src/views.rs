@@ -744,6 +744,12 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
 
 fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
     let mut apply_now = false;
+    let mut remove_all = false;
+    let any_enabled = app
+        .snapshot
+        .pam_services
+        .iter()
+        .any(|s| s.available && s.enabled);
 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -827,16 +833,46 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.add_space(6.0);
             }
         }
+
+        if any_enabled {
+            ui.add_space(10.0);
+            soft_divider(ui);
+            ui.add_space(8.0);
+            split_row_centered(
+                ui,
+                34.0,
+                |ui| {
+                    ui.label(
+                        RichText::new("Turn off face unlock for all sign-in prompts")
+                            .font(font_regular(12.0))
+                            .color(Palette::TEXT_MUTED),
+                    );
+                },
+                |ui| {
+                    if ui
+                        .add_enabled_ui(!app.busy_action, |ui| {
+                            secondary_button(ui, "Disable Everywhere")
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        remove_all = true;
+                    }
+                },
+            );
+        }
     });
 
     if apply_now {
         app.queue_command(AppCommand::ApplyPamConfig);
     }
+    if remove_all {
+        app.queue_command(AppCommand::RemoveAllPam);
+    }
 }
 
 fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
     let mut trigger_restart = false;
-    let mut trigger_refresh = false;
 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -856,14 +892,15 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 });
             },
             |ui| {
-                ui.add_enabled_ui(!app.busy_action, |ui| {
-                    if secondary_button(ui, "Check Status").clicked() {
-                        trigger_refresh = true;
-                    }
-                    if small_primary_button(ui, "Restart Service").clicked() {
-                        trigger_restart = true;
-                    }
-                });
+                if ui
+                    .add_enabled_ui(!app.busy_action, |ui| {
+                        small_primary_button(ui, "Restart Service")
+                    })
+                    .inner
+                    .clicked()
+                {
+                    trigger_restart = true;
+                }
             },
         );
         ui.add_space(10.0);
@@ -891,9 +928,6 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
 
     if trigger_restart {
         app.queue_command(AppCommand::RestartDaemon);
-    }
-    if trigger_refresh {
-        app.queue_command(AppCommand::RefreshSnapshot);
     }
 }
 
@@ -1018,46 +1052,6 @@ fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {
     }
 
     render_pam_services_card(app, ui);
-    ui.add_space(16.0);
-
-    let mut apply_now = false;
-    let mut remove_all = false;
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.label(
-            RichText::new("Current Sign-In Status")
-                .font(font_semibold(15.0))
-                .color(Palette::TEXT_PRIMARY),
-        );
-        ui.add_space(8.0);
-        for svc in &app.snapshot.pam_services {
-            let status = if !svc.available {
-                "Not available"
-            } else if svc.enabled {
-                "Face unlock enabled"
-            } else {
-                "Password only"
-            };
-            kv_row(ui, &svc.display_name, status);
-        }
-        ui.add_space(12.0);
-        ui.add_enabled_ui(!app.busy_action, |ui| {
-            ui.horizontal(|ui| {
-                if primary_button(ui, "Save Changes").clicked() {
-                    apply_now = true;
-                }
-                if secondary_button(ui, "Disable Everywhere").clicked() {
-                    remove_all = true;
-                }
-            });
-        });
-    });
-    if apply_now {
-        app.queue_command(AppCommand::ApplyPamConfig);
-    }
-    if remove_all {
-        app.queue_command(AppCommand::RemoveAllPam);
-    }
 }
 
 fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {

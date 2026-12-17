@@ -100,7 +100,6 @@ pub enum NavPage {
 /// Deferred UI action dispatched after rendering to avoid borrow conflicts.
 #[derive(Debug, Clone)]
 pub enum AppCommand {
-    RefreshSnapshot,
     TestLiveAuth,
     ToggleCameraPreview,
     SelectCameraDevice(PathBuf),
@@ -241,10 +240,6 @@ impl CharoGuiApp {
         let cmds = std::mem::take(&mut self.pending_commands);
         for cmd in cmds {
             match cmd {
-                AppCommand::RefreshSnapshot => {
-                    self.available_cameras = list_v4l_devices();
-                    self.spawn_refresh(ctx.clone());
-                }
                 AppCommand::TestLiveAuth => {
                     self.resume_preview_after_auth = self.camera.mode() == CameraMode::Preview;
                     self.stop_camera_and_clear();
@@ -436,16 +431,6 @@ impl CharoGuiApp {
                 }
             }
         }
-    }
-
-    fn spawn_refresh(&self, ctx: egui::Context) {
-        let backend = Arc::clone(&self.backend);
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let snap = backend.collect_snapshot();
-            let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));
-            ctx.request_repaint();
-        });
     }
 
     fn poll_background_results(&mut self, ctx: &egui::Context) {
