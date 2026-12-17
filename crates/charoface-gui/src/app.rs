@@ -35,7 +35,7 @@ pub struct StatusBanner {
     pub dismiss_at: Option<Instant>,
 }
 
-use eframe::egui::{self, Color32, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 use faceunlock_core::AuthPolicy;
 use faceunlock_vision::EnrollmentMode;
 
@@ -45,7 +45,7 @@ use crate::camera_preview::{
 use crate::lock_watcher::spawn_screen_lock_watcher;
 use crate::system::{ActionResult, LiveAuthOutcome, SystemBackend, SystemSnapshot};
 use crate::theme::{
-    Palette, PillTone, apply_theme, font_semibold, load_brand_icon_texture, nav_item,
+    Palette, PillTone, apply_theme, font_regular, font_semibold, load_brand_icon_texture, nav_item,
 };
 use crate::views::render_active_page;
 
@@ -586,7 +586,7 @@ impl CharoGuiApp {
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("charo_sidebar")
-            .exact_size(212.0)
+            .exact_size(220.0)
             .resizable(false)
             .frame(
                 Frame::new()
@@ -596,27 +596,37 @@ impl CharoGuiApp {
             )
             .show(ui, |ui| {
                 let brand_w = ui.available_width();
-                ui.allocate_ui_with_layout(
-                    Vec2::new(brand_w, 32.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if let Some(ref icon_tex) = self.brand_icon {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                            ui.painter().image(
-                                icon_tex.id(),
-                                rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        }
-                        ui.label(
-                            RichText::new("Charo Face Unlock")
-                                .font(font_semibold(15.0))
-                                .color(Palette::PRIMARY_DARK),
-                        );
-                    },
+                let (brand_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(brand_w, 36.0), Sense::hover());
+                let cy = brand_rect.center().y;
+                let mut text_x = brand_rect.left();
+                if let Some(ref icon_tex) = self.brand_icon {
+                    let icon_size = 34.0;
+                    let icon_rect = Rect::from_center_size(
+                        Pos2::new(brand_rect.left() + icon_size * 0.5, cy),
+                        Vec2::splat(icon_size),
+                    );
+                    ui.painter().image(
+                        icon_tex.id(),
+                        icon_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    text_x = icon_rect.right() + 9.0;
+                }
+                ui.painter().text(
+                    Pos2::new(text_x, cy - 7.0),
+                    egui::Align2::LEFT_CENTER,
+                    "Charo Face Unlock",
+                    font_semibold(14.5),
+                    Palette::PRIMARY_DARK,
+                );
+                ui.painter().text(
+                    Pos2::new(text_x, cy + 8.5),
+                    egui::Align2::LEFT_CENTER,
+                    "By: Kana Wesley Yamada",
+                    font_regular(10.5),
+                    Palette::TEXT_MUTED,
                 );
 
                 ui.add_space(22.0);
