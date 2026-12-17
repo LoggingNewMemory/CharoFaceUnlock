@@ -169,7 +169,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Credits
 
-- `@TPSoe0D8xH76870` - Icon Picture
+- `@TPSoe0D8xH76870` - Icon picture
+- OnePlus & Xiaomi - Face unlock enroll UI reference
+- Motorola - Reference about enroll with glasses
 
 ## License
 
