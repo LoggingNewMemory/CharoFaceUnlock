@@ -34,14 +34,6 @@ use faceunlock_core::{
 };
 
 const SYSTEM_MODELS_DIR: &str = "/usr/share/faceunlock/models";
-const MODEL_FILES: [&str; 6] = [
-    "yunet.onnx",
-    "minifasnet_v2.onnx",
-    "minifasnet_v1se.onnx",
-    "mobilefacenet.onnx",
-    "facemesh.onnx",
-    "eye_state.onnx",
-];
 
 /// Current state of a single Linux-PAM integration slot.
 #[derive(Debug, Clone)]
@@ -52,14 +44,6 @@ pub struct PamServiceEntry {
     pub available: bool,
     pub enabled: bool,
     pub raw_line: Option<String>,
-}
-
-/// On-disk status of one required ONNX model.
-#[derive(Debug, Clone)]
-pub struct ModelStatus {
-    pub filename: String,
-    pub present: bool,
-    pub size_bytes: u64,
 }
 
 /// Snapshot of local profile enrollment metadata queried via `SO_PEERCRED`-verified IPC.
@@ -84,8 +68,6 @@ pub struct SystemSnapshot {
     pub socket_path: String,
     pub pam_so_size_kb: Option<u64>,
     pub models_dir: PathBuf,
-    pub models: Vec<ModelStatus>,
-    pub total_models_mb: f64,
     pub pam_services: Vec<PamServiceEntry>,
     pub profile: ProfileSummary,
     pub avg_similarity: Option<f32>,
@@ -306,34 +288,6 @@ impl LinuxSystemBackend {
         self.pam_dir.join(svc).exists() || self.vendor_pam_dir.join(svc).exists()
     }
 
-    fn inspect_models(&self) -> (PathBuf, Vec<ModelStatus>, f64) {
-        let dir = resolve_models_dir();
-        let mut total_bytes: u64 = 0;
-        let models = MODEL_FILES
-            .iter()
-            .map(|name| {
-                let path = dir.join(name);
-                match fs::metadata(&path) {
-                    Ok(meta) => {
-                        total_bytes += meta.len();
-                        ModelStatus {
-                            filename: (*name).to_string(),
-                            present: true,
-                            size_bytes: meta.len(),
-                        }
-                    }
-                    Err(_) => ModelStatus {
-                        filename: (*name).to_string(),
-                        present: false,
-                        size_bytes: 0,
-                    },
-                }
-            })
-            .collect();
-        let total_mb = (total_bytes as f64) / (1024.0 * 1024.0);
-        (dir, models, total_mb)
-    }
-
     fn inspect_profile(&self) -> ProfileSummary {
         let username = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
 
@@ -389,7 +343,7 @@ impl SystemBackend for LinuxSystemBackend {
     fn collect_snapshot(&self) -> SystemSnapshot {
         let (daemon_online, daemon_version, daemon_ping_ms) = self.ping_daemon();
         let (pam_services, active_policy, pam_timeout_ms) = self.inspect_pam_services();
-        let (models_dir, models, total_models_mb) = self.inspect_models();
+        let models_dir = resolve_models_dir();
         let profile = self.inspect_profile();
         let (avg_similarity, avg_unlock_secs) = self.read_journal_metrics();
 
@@ -404,8 +358,6 @@ impl SystemBackend for LinuxSystemBackend {
             socket_path: self.socket_path.display().to_string(),
             pam_so_size_kb,
             models_dir,
-            models,
-            total_models_mb,
             pam_services,
             profile,
             avg_similarity,

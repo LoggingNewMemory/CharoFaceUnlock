@@ -714,7 +714,7 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Daemon & ONNX Models")
+                        RichText::new("charoface Daemon")
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
@@ -758,46 +758,6 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 &app.snapshot.models_dir.display().to_string(),
             );
         });
-
-        ui.add_space(10.0);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            for model in &app.snapshot.models {
-                let dot = if model.present {
-                    Palette::EMERALD_DOT
-                } else {
-                    Palette::ERROR_TEXT
-                };
-                let label = if model.present {
-                    if model.size_bytes >= 1024 * 1024 {
-                        format!(
-                            "{} ({:.1}M)",
-                            model.filename,
-                            model.size_bytes as f64 / (1024.0 * 1024.0)
-                        )
-                    } else {
-                        format!("{} ({}K)", model.filename, model.size_bytes / 1024)
-                    }
-                } else {
-                    format!("{} (missing)", model.filename)
-                };
-                mono_chip(ui, &label, Some(dot));
-            }
-        });
-
-        ui.add_space(8.0);
-        let verified_count = app.snapshot.models.iter().filter(|m| m.present).count();
-        ui.label(
-            RichText::new(format!(
-                "{:.1} MB total · {}/{} ONNX models present",
-                app.snapshot.total_models_mb,
-                verified_count,
-                app.snapshot.models.len()
-            ))
-            .font(font_regular(11.5))
-            .color(Palette::TEXT_SECONDARY),
-        );
     });
 
     if trigger_restart {
@@ -1067,7 +1027,7 @@ fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_page_title(
         ui,
         "Daemon & Models",
-        "Inspect charoface IPC status and ONNX Runtime model weights.",
+        "Inspect charoface daemon status, IPC socket, and active paths.",
     );
     render_banner_if_any(app, ui);
     ui.add_space(14.0);
