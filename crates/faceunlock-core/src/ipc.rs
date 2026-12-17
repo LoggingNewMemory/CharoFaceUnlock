@@ -19,13 +19,14 @@ use std::io::{Read, Write};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::error::CoreError;
-use crate::profile::validate_username;
+use crate::profile::{EnrolledEmbedding, validate_username};
 
 /// Default Unix Domain Socket path managed by `charoface` (via systemd `RuntimeDirectory=charoface`).
 pub const DEFAULT_SOCKET_PATH: &str = "/run/charoface/charoface.sock";
 
-/// Strict upper bound on IPC message payload size (64 KiB) to prevent memory exhaustion.
-pub const MAX_IPC_MESSAGE_BYTES: usize = 64 * 1024;
+/// Strict upper bound on IPC message payload size (256 KiB) to prevent memory exhaustion
+/// while comfortably fitting multi-pose + glasses enrollment batches.
+pub const MAX_IPC_MESSAGE_BYTES: usize = 256 * 1024;
 
 /// Maximum authentication timeout accepted from a client (30 seconds).
 pub const MAX_AUTH_TIMEOUT_MS: u64 = 30_000;
@@ -87,13 +88,37 @@ impl AuthRequest {
 }
 
 /// Top-level IPC request envelope sent over the Unix Domain Socket.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IpcRequest {
     Ping,
     Authenticate(AuthRequest),
     /// Queries non-sensitive enrollment metadata for `username` (enforced via `SO_PEERCRED`).
     ProfileInfo {
         username: String,
+    },
+    /// Checks whether PAM face unlock should be attempted for `username` (enrolled AND not
+    /// currently suppressed for password-only security actions).
+    CanFaceAuth {
+        username: String,
+    },
+    /// Temporarily forces password-only authentication for `username` (e.g., while deleting
+    /// or re-enrolling face data). `duration_secs == 0` clears suppression immediately.
+    SuppressFaceAuth {
+        username: String,
+        duration_secs: u64,
+    },
+    /// Root-only request (invoked via password-authenticated `pkexec faceunlock-ctl authorize-enroll`)
+    /// that mints a single-use, short-lived enrollment commit token bound to `username`.
+    IssueEnrollToken {
+        username: String,
+    },
+    /// Commits newly enrolled face embeddings using a single-use root-issued token so the user
+    /// only enters their password once (when clicking Set Up / Re-enroll Face).
+    CommitEnrollment {
+        username: String,
+        token: [u8; 32],
+        entries: Vec<EnrolledEmbedding>,
+        replace_all: bool,
     },
 }
 
@@ -104,6 +129,8 @@ pub enum AuthFailureReason {
     Unauthorized,
     /// User has no enrolled face profile on disk.
     UserNotEnrolled,
+    /// Face unlock is temporarily suppressed for a password-only security action.
+    FaceAuthSuppressed,
     /// Ambient luminance was too dark for reliable 2D RGB recognition.
     LowLight,
     /// Passive anti-spoofing rejected the presented face.
@@ -121,6 +148,13 @@ pub enum AuthFailureReason {
 pub enum IpcResponse {
     Pong {
         version: String,
+    },
+    Ack,
+    EnrollToken {
+        token: [u8; 32],
+    },
+    CanFaceAuth {
+        allowed: bool,
     },
     AuthSuccess {
         username: String,

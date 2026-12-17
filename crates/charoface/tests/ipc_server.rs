@@ -21,13 +21,29 @@ use std::time::Duration;
 
 use charoface::{Authenticator, DaemonServer, PeerAuthPolicy};
 use faceunlock_core::{
-    AuthFailureReason, AuthRequest, IpcRequest, IpcResponse, read_message, write_message,
+    AuthFailureReason, AuthRequest, Embedding, EnrolledEmbedding, IpcRequest, IpcResponse,
+    PoseTarget, read_message, write_message,
 };
 use tokio::sync::oneshot;
 
 struct MockAuthenticator;
 
 impl Authenticator for MockAuthenticator {
+    fn commit_profile(
+        &self,
+        _username: &str,
+        entries: Vec<EnrolledEmbedding>,
+        _replace_all: bool,
+    ) -> IpcResponse {
+        if entries.is_empty() {
+            IpcResponse::AuthFailed {
+                reason: AuthFailureReason::InternalError("empty".into()),
+            }
+        } else {
+            IpcResponse::Ack
+        }
+    }
+
     fn authenticate(&self, request: &AuthRequest) -> IpcResponse {
         if request.username() == "yamada" {
             IpcResponse::AuthSuccess {
@@ -246,6 +262,94 @@ async fn root_or_self_allows_ping_but_rejects_cross_user_auth() {
             }
         );
     }
+
+    let _ = tx.send(());
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn enroll_token_is_single_use_and_rejects_invalid_or_replayed_commits() {
+    let sock_path = temp_socket_path("enroll_token");
+    let server = DaemonServer::bind(
+        &sock_path,
+        PeerAuthPolicy::AllowAnyLocal,
+        Arc::new(MockAuthenticator),
+    )
+    .expect("bind socket");
+
+    let (tx, rx) = oneshot::channel::<()>();
+    let task = tokio::spawn(async move {
+        server
+            .serve_until(async {
+                let _ = rx.await;
+            })
+            .await
+            .expect("server exited cleanly");
+    });
+
+    let sock = sock_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let send = |req: &IpcRequest| -> IpcResponse {
+            let mut stream = UnixStream::connect(&sock).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write_message(&mut stream, req).unwrap();
+            read_message(&mut stream).unwrap()
+        };
+
+        let sample = vec![EnrolledEmbedding::new(
+            PoseTarget::Center,
+            Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap(),
+        )];
+
+        // Forged token must be rejected.
+        assert_eq!(
+            send(&IpcRequest::CommitEnrollment {
+                username: "yamada".into(),
+                token: [0xAB; 32],
+                entries: sample.clone(),
+                replace_all: true,
+            }),
+            IpcResponse::AuthFailed {
+                reason: AuthFailureReason::Unauthorized
+            }
+        );
+
+        // Mint a valid token.
+        let token = match send(&IpcRequest::IssueEnrollToken {
+            username: "yamada".into(),
+        }) {
+            IpcResponse::EnrollToken { token } => token,
+            other => panic!("expected EnrollToken, got {other:?}"),
+        };
+
+        // First commit succeeds.
+        assert_eq!(
+            send(&IpcRequest::CommitEnrollment {
+                username: "yamada".into(),
+                token,
+                entries: sample.clone(),
+                replace_all: true,
+            }),
+            IpcResponse::Ack
+        );
+
+        // Replaying the same token must be rejected.
+        assert_eq!(
+            send(&IpcRequest::CommitEnrollment {
+                username: "yamada".into(),
+                token,
+                entries: sample,
+                replace_all: true,
+            }),
+            IpcResponse::AuthFailed {
+                reason: AuthFailureReason::Unauthorized
+            }
+        );
+    })
+    .await
+    .unwrap();
 
     let _ = tx.send(());
     task.await.unwrap();

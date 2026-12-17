@@ -688,6 +688,46 @@ pub fn draw_radial_enrollment_ring(
     }
 }
 
+/// Draws the smooth shrinking-to-spinner loading ring while face data is being saved via Polkit,
+/// bridging the 104px enrollment circle seamlessly into the 33px "Face added" confirmation circle.
+pub fn draw_saving_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    start_radius: f32,
+    target_radius: f32,
+    elapsed_secs: f32,
+) {
+    let shrink_t = ease_out_cubic((elapsed_secs / 0.28).clamp(0.0, 1.0));
+    let radius = start_radius + (target_radius - start_radius) * shrink_t;
+    let stroke_w = 5.0 + (3.4 - 5.0) * shrink_t;
+
+    // Soft emerald fill fades in once settled at target radius
+    painter.circle_filled(
+        center,
+        radius,
+        with_alpha(Palette::EMERALD_TINT, shrink_t * 0.35),
+    );
+    // Subtle circular track
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(stroke_w, with_alpha(Palette::OUTLINE_VARIANT, 0.75)),
+    );
+
+    // Smoothly transition from full completed circle (360°) into an orbiting 110° loading arc
+    let sweep_deg = 360.0 - 250.0 * shrink_t;
+    let spin_rad = -std::f32::consts::FRAC_PI_2 + elapsed_secs * 3.6;
+    draw_arc(
+        painter,
+        center,
+        radius,
+        spin_rad,
+        sweep_deg.to_radians(),
+        stroke_w,
+        Palette::EMERALD_DOT,
+    );
+}
+
 /// Draws the animated circular checkmark confirmation icon (circle sweeps 360°, then checkmark
 /// strokes in smoothly) matching the post-enrollment confirmation screen.
 pub fn draw_animated_checkmark(

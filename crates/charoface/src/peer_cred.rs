@@ -57,6 +57,16 @@ impl PeerAuthPolicy {
         }
     }
 
+    /// Returns `true` if a peer with effective UID `peer_uid` may mint a root-authorized
+    /// enrollment commit token (`pkexec faceunlock-ctl authorize-enroll`).
+    #[inline]
+    pub fn can_issue_enroll_token(self, peer_uid: u32) -> bool {
+        match self {
+            Self::RootOnly | Self::RootOrSelf => peer_uid == 0,
+            Self::AllowAnyLocal => true,
+        }
+    }
+
     /// Recommended Unix file mode for the listening socket.
     #[inline]
     pub const fn socket_mode(self) -> u32 {

@@ -28,9 +28,9 @@ use crate::app::{AppCommand, CharoGuiApp, NavPage};
 use crate::camera_preview::{CameraMode, EnrollmentHud};
 use crate::theme::{
     Palette, PillTone, RadialRingState, card_frame, draw_animated_checkmark,
-    draw_radial_enrollment_ring, font_regular, font_semibold, primary_button, radio_mode_card,
-    secondary_button, small_primary_button, soft_divider, split_row, split_row_centered,
-    status_pill, subtile_frame, toggle_switch,
+    draw_radial_enrollment_ring, draw_saving_ring, font_regular, font_semibold, primary_button,
+    radio_mode_card, secondary_button, small_primary_button, soft_divider, split_row,
+    split_row_centered, status_pill, subtile_frame, toggle_switch,
 };
 
 /// Renders the currently selected sidebar page.
@@ -318,6 +318,40 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
     if cancel_now {
         app.queue_command(AppCommand::CancelEnrollment);
     }
+}
+
+/// Seamless in-wizard saving state shown while awaiting administrator approval, keeping the
+/// circular progress ring inside the card until it morphs into the "Face added" checkmark.
+fn render_enrollment_saving_card(ui: &mut Ui, started_at: std::time::Instant) {
+    let elapsed = started_at.elapsed().as_secs_f32();
+
+    card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.add_space(26.0);
+
+        ui.vertical_centered(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
+            let painter = ui.painter_at(icon_rect.expand(80.0));
+            draw_saving_ring(&painter, icon_rect.center(), 96.0, 33.0, elapsed);
+
+            ui.add_space(16.0);
+            ui.label(
+                RichText::new("Saving your face data...")
+                    .font(font_semibold(17.5))
+                    .color(Palette::TEXT_PRIMARY),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Finishing up...")
+                    .font(font_regular(13.0))
+                    .color(Palette::TEXT_SECONDARY),
+            );
+        });
+
+        ui.add_space(98.0);
+    });
+
+    ui.ctx().request_repaint();
 }
 
 /// Animated post-enrollment confirmation card ("Face added" + circular checkmark + Done button).
@@ -750,6 +784,8 @@ fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
         && matches!(app.camera.mode(), CameraMode::Enroll(_))
     {
         render_circular_enrollment_card(app, ui, &hud);
+    } else if let Some(saving_at) = app.enrollment_saving_at {
+        render_enrollment_saving_card(ui, saving_at);
     } else if let Some(done_at) = app.enrollment_done_at {
         render_enrollment_done_card(app, ui, done_at);
     } else {

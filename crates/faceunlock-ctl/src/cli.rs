@@ -155,6 +155,12 @@ pub enum Command {
     /// Ping the running `charoface` daemon over its Unix Domain Socket.
     Ping,
 
+    /// Mint a single-use enrollment commit token from `charoface` (root-only, used by `charoface-gui`).
+    AuthorizeEnroll {
+        /// Linux username being enrolled.
+        username: String,
+    },
+
     /// Import a serialized appearance batch captured by `charoface-gui` into the user's profile.
     ImportAppearance {
         /// Linux username to update.

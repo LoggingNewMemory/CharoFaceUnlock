@@ -77,6 +77,10 @@ pub enum LiveAuthOutcome {
 pub enum ActionResult {
     Snapshot(Box<SystemSnapshot>),
     LiveAuth(LiveAuthOutcome),
+    EnrollAuthorized {
+        mode: faceunlock_vision::EnrollmentMode,
+        result: Result<[u8; 32], String>,
+    },
     CommandFeedback(Result<String, String>),
     ScreenLockChanged(bool),
 }
@@ -86,6 +90,7 @@ pub trait SystemBackend: Send + Sync {
     fn collect_snapshot(&self) -> SystemSnapshot;
     fn run_live_auth(&self, username: &str, policy: AuthPolicy, timeout_ms: u64)
     -> LiveAuthOutcome;
+    fn authorize_enrollment(&self, username: &str) -> Result<[u8; 32], String>;
     fn apply_pam_config(
         &self,
         policy: AuthPolicy,
@@ -98,6 +103,7 @@ pub trait SystemBackend: Send + Sync {
         username: &str,
         entries: &[EnrolledEmbedding],
         replace_all: bool,
+        token: Option<[u8; 32]>,
     ) -> Result<String, String>;
     fn remove_profile(&self, username: &str, glasses_only: bool) -> Result<String, String>;
     fn restart_daemon(&self) -> Result<String, String>;
@@ -258,6 +264,29 @@ impl LinuxSystemBackend {
         self.pam_dir.join(svc).exists() || self.vendor_pam_dir.join(svc).exists()
     }
 
+    fn set_face_auth_suppressed(&self, username: &str, duration_secs: u64) {
+        let Ok(mut stream) = UnixStream::connect(&self.socket_path) else {
+            return;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+        let req = IpcRequest::SuppressFaceAuth {
+            username: username.to_owned(),
+            duration_secs,
+        };
+        if write_message(&mut stream, &req).is_ok() {
+            let _ = read_message::<_, IpcResponse>(&mut stream);
+        }
+    }
+
+    fn password_only_guard<'a>(&'a self, username: &'a str) -> PasswordOnlyGuard<'a> {
+        self.set_face_auth_suppressed(username, 120);
+        PasswordOnlyGuard {
+            backend: self,
+            username,
+        }
+    }
+
     fn inspect_profile(&self) -> ProfileSummary {
         let username = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
 
@@ -354,6 +383,33 @@ impl SystemBackend for LinuxSystemBackend {
         }
     }
 
+    fn authorize_enrollment(&self, username: &str) -> Result<[u8; 32], String> {
+        // Require password entry (never face unlock) before starting face setup / re-enrollment.
+        let _pw_guard = self.password_only_guard(username);
+        let out = Command::new("pkexec")
+            .arg(&self.ctl_binary)
+            .arg("authorize-enroll")
+            .arg(username)
+            .output()
+            .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
+        drop(_pw_guard);
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "Password verification was cancelled.".to_string()
+            } else {
+                stderr
+            });
+        }
+
+        let hex = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        parse_hex_token(&hex).ok_or_else(|| {
+            "Could not verify authorization with the background service. Make sure it is running."
+                .to_string()
+        })
+    }
+
     fn apply_pam_config(
         &self,
         policy: AuthPolicy,
@@ -426,7 +482,31 @@ impl SystemBackend for LinuxSystemBackend {
         username: &str,
         entries: &[EnrolledEmbedding],
         replace_all: bool,
+        token: Option<[u8; 32]>,
     ) -> Result<String, String> {
+        // Fast path: commit directly via daemon using the single-use password-authorized token
+        // so the user does not have to type their password a second time.
+        if let Some(tok) = token
+            && let Ok(mut stream) = UnixStream::connect(&self.socket_path)
+        {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let req = IpcRequest::CommitEnrollment {
+                username: username.to_owned(),
+                token: tok,
+                entries: entries.to_vec(),
+                replace_all,
+            };
+            if write_message(&mut stream, &req).is_ok()
+                && matches!(
+                    read_message::<_, IpcResponse>(&mut stream),
+                    Ok(IpcResponse::Ack)
+                )
+            {
+                return Ok("Face data saved".to_string());
+            }
+        }
+
         let payload =
             encode_enrolled_batch(entries).map_err(|e| format!("Failed to encode batch: {e}"))?;
         let tmp_path = std::env::temp_dir().join(format!(
@@ -447,6 +527,9 @@ impl SystemBackend for LinuxSystemBackend {
                 .map_err(|e| format!("Failed to write temp batch: {e}"))?;
         }
 
+        // Require password entry (never face unlock) when saving or re-enrolling face data.
+        let _pw_guard = self.password_only_guard(username);
+
         let mut cmd = Command::new("pkexec");
         cmd.arg(&self.ctl_binary)
             .arg("import-appearance")
@@ -460,6 +543,7 @@ impl SystemBackend for LinuxSystemBackend {
             .output()
             .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
         let _ = fs::remove_file(&tmp_path);
+        drop(_pw_guard);
 
         if out.status.success() {
             Ok("Face data saved".to_string())
@@ -474,6 +558,9 @@ impl SystemBackend for LinuxSystemBackend {
     }
 
     fn remove_profile(&self, username: &str, glasses_only: bool) -> Result<String, String> {
+        // Require password entry (never face unlock) when deleting face data.
+        let _pw_guard = self.password_only_guard(username);
+
         let mut cmd = Command::new("pkexec");
         cmd.arg(&self.ctl_binary).arg("remove").arg(username);
         if glasses_only {
@@ -482,6 +569,7 @@ impl SystemBackend for LinuxSystemBackend {
         let out = cmd
             .output()
             .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
+        drop(_pw_guard);
 
         if out.status.success() {
             if glasses_only {
@@ -518,6 +606,33 @@ impl SystemBackend for LinuxSystemBackend {
     }
 }
 
+/// RAII guard that temporarily suppresses face unlock for `username` on `charoface`
+/// so Polkit mandates password authentication, and always clears suppression on drop.
+struct PasswordOnlyGuard<'a> {
+    backend: &'a LinuxSystemBackend,
+    username: &'a str,
+}
+
+impl Drop for PasswordOnlyGuard<'_> {
+    fn drop(&mut self) {
+        self.backend.set_face_auth_suppressed(self.username, 0);
+    }
+}
+
+fn parse_hex_token(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 {
+        return None;
+    }
+    let bytes = hex.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = (bytes[2 * i] as char).to_digit(16)?;
+        let lo = (bytes[2 * i + 1] as char).to_digit(16)?;
+        out[i] = ((hi << 4) | lo) as u8;
+    }
+    Some(out)
+}
+
 pub fn policy_label(policy: AuthPolicy) -> &'static str {
     match policy {
         AuthPolicy::PassiveAndBlink => "Anti-Spoof + Blink",
@@ -543,6 +658,9 @@ fn format_failure_reason(reason: &AuthFailureReason) -> String {
         }
         AuthFailureReason::UserNotEnrolled => {
             "No face data found. Set up your face in Face Profile first.".to_string()
+        }
+        AuthFailureReason::FaceAuthSuppressed => {
+            "Password authentication is required for this action.".to_string()
         }
         AuthFailureReason::Unauthorized => {
             "Permission denied by the background service.".to_string()

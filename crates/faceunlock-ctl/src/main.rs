@@ -71,6 +71,9 @@ fn main() -> ExitCode {
             commands::run_remove(&cli.data_dir, &username, glasses).map(|()| true)
         }
         Command::Ping => commands::run_ping(&cli.socket).map(|()| true),
+        Command::AuthorizeEnroll { username } => {
+            commands::run_authorize_enroll(&cli.socket, &username).map(|()| true)
+        }
         Command::ImportAppearance {
             username,
             from,

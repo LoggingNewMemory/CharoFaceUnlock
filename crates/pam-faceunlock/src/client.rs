@@ -64,7 +64,7 @@ impl DaemonClient for UnixSocketDaemonClient {
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
 
-        let req = IpcRequest::ProfileInfo {
+        let req = IpcRequest::CanFaceAuth {
             username: username.to_owned(),
         };
         if write_message(&mut stream, &req).is_err() {
@@ -73,7 +73,7 @@ impl DaemonClient for UnixSocketDaemonClient {
 
         matches!(
             read_message::<_, IpcResponse>(&mut stream),
-            Ok(IpcResponse::ProfileInfo { enrolled: true, .. })
+            Ok(IpcResponse::CanFaceAuth { allowed: true })
         )
     }
 
@@ -117,6 +117,7 @@ fn fallback_notice(reason: &AuthFailureReason) -> Option<&'static str> {
             Some("Face unlock skipped (camera in use); enter password.")
         }
         AuthFailureReason::UserNotEnrolled
+        | AuthFailureReason::FaceAuthSuppressed
         | AuthFailureReason::Unauthorized
         | AuthFailureReason::InternalError(_) => None,
     }

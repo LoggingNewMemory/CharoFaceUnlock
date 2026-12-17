@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use faceunlock_core::{
-    Appearance, AuthFailureReason, AuthPolicy, AuthRequest, IpcResponse, ProfileStore,
+    Appearance, AuthFailureReason, AuthPolicy, AuthRequest, EnrolledEmbedding, IpcResponse,
+    ProfileStore, UserProfile,
 };
 use faceunlock_vision::{
     CameraConfig, CapturedFrame, ConsensusStatus, ConsensusTracker, EyeBlinkConfig,
@@ -88,6 +89,18 @@ pub trait Authenticator: Send + Sync {
             glasses_vectors: 0,
             total_vectors: 0,
             created_unix_secs: None,
+        }
+    }
+
+    /// Saves newly enrolled face embeddings for `username` (authorized by a root-issued token).
+    fn commit_profile(
+        &self,
+        _username: &str,
+        _entries: Vec<EnrolledEmbedding>,
+        _replace_all: bool,
+    ) -> IpcResponse {
+        IpcResponse::AuthFailed {
+            reason: AuthFailureReason::Unauthorized,
         }
     }
 }
@@ -213,6 +226,69 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 total_vectors: 0,
                 created_unix_secs: None,
             },
+        }
+    }
+
+    fn commit_profile(
+        &self,
+        username: &str,
+        entries: Vec<EnrolledEmbedding>,
+        replace_all: bool,
+    ) -> IpcResponse {
+        if entries.is_empty() {
+            return IpcResponse::AuthFailed {
+                reason: AuthFailureReason::InternalError("empty enrollment batch".into()),
+            };
+        }
+
+        let profile_res = if replace_all {
+            UserProfile::new(username, entries)
+        } else {
+            let mut standard = Vec::new();
+            let mut with_glasses = Vec::new();
+            for entry in entries {
+                match entry.appearance() {
+                    Appearance::Standard => standard.push(entry),
+                    Appearance::WithGlasses => with_glasses.push(entry),
+                }
+            }
+            match self.profiles.get(username) {
+                Ok(existing) => {
+                    let mut updated = (*existing).clone();
+                    let r1 = if !standard.is_empty() {
+                        updated.upsert_appearance(Appearance::Standard, standard)
+                    } else {
+                        Ok(())
+                    };
+                    let r2 = if !with_glasses.is_empty() {
+                        updated.upsert_appearance(Appearance::WithGlasses, with_glasses)
+                    } else {
+                        Ok(())
+                    };
+                    r1.and(r2).map(|()| updated)
+                }
+                Err(_) => {
+                    let mut all = standard;
+                    all.extend(with_glasses);
+                    UserProfile::new(username, all)
+                }
+            }
+        };
+
+        match profile_res.and_then(|p| self.profiles.save(&p)) {
+            Ok(()) => {
+                info!(
+                    user = username,
+                    replace_all, "Saved enrolled face profile via daemon"
+                );
+                IpcResponse::Ack
+            }
+            Err(err) => {
+                warn!(user = username, error = %err, "Failed to save enrolled face profile");
+                IpcResponse::AuthFailed {
+                    reason: AuthFailureReason::InternalError(err.to_string()),
+                }
+            }
         }
     }
 

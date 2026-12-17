@@ -131,6 +131,26 @@ impl<S: ProfileStore + Send + Sync> ProfileCache<S> {
             }
         }
     }
+
+    /// Persists `profile` to disk (mode `0600`) and updates the in-memory RAM cache immediately.
+    pub fn save(&self, profile: &UserProfile) -> Result<(), CoreError> {
+        self.store.save(profile)?;
+        let username = profile.username().to_owned();
+        let stamp = self
+            .data_dir
+            .as_ref()
+            .and_then(|dir| stat_profile(dir, &username));
+        if let Ok(mut guard) = self.entries.write() {
+            guard.insert(
+                username,
+                CachedEntry {
+                    profile: Arc::new(profile.clone()),
+                    stamp,
+                },
+            );
+        }
+        Ok(())
+    }
 }
 
 fn stat_profile(data_dir: &Path, username: &str) -> Option<FileStamp> {

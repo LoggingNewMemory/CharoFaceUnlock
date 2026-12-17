@@ -689,6 +689,38 @@ pub fn run_ping(socket_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+pub fn run_authorize_enroll(
+    socket_path: &Path,
+    username: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut stream = UnixStream::connect(socket_path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+
+    write_message(
+        &mut stream,
+        &IpcRequest::IssueEnrollToken {
+            username: username.to_owned(),
+        },
+    )?;
+    let resp: IpcResponse = read_message(&mut stream)?;
+    match resp {
+        IpcResponse::EnrollToken { token } => {
+            let mut hex = String::with_capacity(64);
+            for b in token {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            println!("{hex}");
+            Ok(())
+        }
+        IpcResponse::AuthFailed { reason } => {
+            Err(format!("Daemon rejected enrollment authorization: {reason:?}").into())
+        }
+        other => Err(format!("Unexpected daemon response: {other:?}").into()),
+    }
+}
+
 pub fn run_daemon_auth(
     socket_path: &Path,
     username: &str,

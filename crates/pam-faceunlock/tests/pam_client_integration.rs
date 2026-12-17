@@ -14,10 +14,14 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 use charoface::{Authenticator, DaemonServer, PeerAuthPolicy};
-use faceunlock_core::{AuthFailureReason, AuthRequest, IpcResponse};
+use faceunlock_core::{
+    AuthFailureReason, AuthRequest, IpcRequest, IpcResponse, read_message, write_message,
+};
 use pam_faceunlock::client::{DaemonClient, PamAuthDecision, UnixSocketDaemonClient};
 use pam_faceunlock::config::PamModuleConfig;
 use tokio::sync::oneshot;
@@ -120,6 +124,63 @@ async fn pam_client_handles_allow_fallback_and_missing_daemon() {
         PamAuthDecision::Fallback { message: Some(_) }
     ));
     assert_eq!(outcomes.5, PamAuthDecision::Fallback { message: None });
+
+    // Suppress face auth (mandatory password mode during re-enroll/delete) and verify
+    // PAM silently falls back to password, then restores cleanly when cleared.
+    let sock_for_sup = sock_path.clone();
+    let cfg_sup = PamModuleConfig {
+        socket_path: sock_path.clone(),
+        timeout_ms: 2000,
+        quiet: false,
+        policy: None,
+    };
+    let (sup_enrolled, sup_auth, restored_enrolled, restored_auth) =
+        tokio::task::spawn_blocking(move || {
+            let mut s = UnixStream::connect(&sock_for_sup).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            write_message(
+                &mut s,
+                &IpcRequest::SuppressFaceAuth {
+                    username: "yamada".into(),
+                    duration_secs: 60,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                read_message::<_, IpcResponse>(&mut s).unwrap(),
+                IpcResponse::Ack
+            );
+
+            let client = UnixSocketDaemonClient::new(cfg_sup);
+            let sup_enrolled = client.is_enrolled("yamada");
+            let sup_auth = client.authenticate("yamada");
+
+            let mut s2 = UnixStream::connect(&sock_for_sup).unwrap();
+            s2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            write_message(
+                &mut s2,
+                &IpcRequest::SuppressFaceAuth {
+                    username: "yamada".into(),
+                    duration_secs: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                read_message::<_, IpcResponse>(&mut s2).unwrap(),
+                IpcResponse::Ack
+            );
+
+            let restored_enrolled = client.is_enrolled("yamada");
+            let restored_auth = client.authenticate("yamada");
+            (sup_enrolled, sup_auth, restored_enrolled, restored_auth)
+        })
+        .await
+        .unwrap();
+
+    assert!(!sup_enrolled);
+    assert_eq!(sup_auth, PamAuthDecision::Fallback { message: None });
+    assert!(restored_enrolled);
+    assert_eq!(restored_auth, PamAuthDecision::Allow);
 
     let _ = tx.send(());
     srv_task.await.unwrap();

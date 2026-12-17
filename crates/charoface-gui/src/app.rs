@@ -127,8 +127,9 @@ pub struct CharoGuiApp {
     pub confirm_delete_profile: bool,
     pub status_banner: Option<StatusBanner>,
     pending_banner_page: NavPage,
-    pending_enrollment_commit: bool,
+    pub enrollment_saving_at: Option<Instant>,
     pub enrollment_done_at: Option<Instant>,
+    enroll_token: Option<[u8; 32]>,
     pub enroll_anim: EnrollAnimState,
     pub available_cameras: Vec<PathBuf>,
     pub camera: CameraPreviewController,
@@ -177,8 +178,9 @@ impl CharoGuiApp {
             confirm_delete_profile: false,
             status_banner: None,
             pending_banner_page: NavPage::Overview,
-            pending_enrollment_commit: false,
+            enrollment_saving_at: None,
             enrollment_done_at: None,
+            enroll_token: None,
             enroll_anim: EnrollAnimState::default(),
             available_cameras,
             camera,
@@ -286,14 +288,31 @@ impl CharoGuiApp {
                 }
                 AppCommand::StartEnrollment(mode) => {
                     self.confirm_delete_profile = false;
+                    self.enrollment_saving_at = None;
                     self.enrollment_done_at = None;
+                    self.enroll_token = None;
                     self.enroll_anim.reset();
                     self.active_page = NavPage::FaceProfiles;
-                    self.status_banner = None;
-                    self.camera.start_enrollment(ctx.clone(), mode);
+                    self.busy_action = true;
+                    self.set_status_banner(
+                        NavPage::FaceProfiles,
+                        PillTone::Gold,
+                        "Enter your password to continue...",
+                        false,
+                    );
+                    let backend = Arc::clone(&self.backend);
+                    let tx = self.tx.clone();
+                    let user = self.snapshot.profile.username.clone();
+                    let ctx_clone = ctx.clone();
+                    thread::spawn(move || {
+                        let result = backend.authorize_enrollment(&user);
+                        let _ = tx.send(ActionResult::EnrollAuthorized { mode, result });
+                        ctx_clone.request_repaint();
+                    });
                 }
                 AppCommand::CancelEnrollment => {
                     self.stop_camera_and_clear();
+                    self.enroll_token = None;
                     self.enroll_anim.reset();
                     self.set_status_banner(
                         NavPage::FaceProfiles,
@@ -473,11 +492,30 @@ impl CharoGuiApp {
                         self.camera.start_preview(ctx.clone());
                     }
                 }
+                ActionResult::EnrollAuthorized { mode, result } => {
+                    self.busy_action = false;
+                    match result {
+                        Ok(token) => {
+                            self.status_banner = None;
+                            self.enroll_token = Some(token);
+                            self.enroll_anim.reset();
+                            self.camera.start_enrollment(ctx.clone(), mode);
+                        }
+                        Err(err) => {
+                            self.enroll_token = None;
+                            self.set_status_banner(
+                                NavPage::FaceProfiles,
+                                PillTone::Error,
+                                err,
+                                true,
+                            );
+                        }
+                    }
+                }
                 ActionResult::CommandFeedback(res) => {
                     self.busy_action = false;
                     let page = self.pending_banner_page;
-                    let was_enroll = self.pending_enrollment_commit;
-                    self.pending_enrollment_commit = false;
+                    let was_enroll = self.enrollment_saving_at.take().is_some();
                     match res {
                         Ok(msg) => {
                             self.pam_dirty = false;
@@ -504,19 +542,15 @@ impl CharoGuiApp {
             self.preview_texture = None;
             self.busy_action = true;
             self.pending_banner_page = NavPage::FaceProfiles;
-            self.pending_enrollment_commit = true;
-            self.set_status_banner(
-                NavPage::FaceProfiles,
-                PillTone::Gold,
-                "Saving your face data...",
-                false,
-            );
+            self.enrollment_saving_at = Some(Instant::now());
+            self.status_banner = None;
             let backend = Arc::clone(&self.backend);
             let tx = self.tx.clone();
             let user = self.snapshot.profile.username.clone();
+            let token = self.enroll_token.take();
             let ctx_clone = ctx.clone();
             thread::spawn(move || {
-                let res = backend.commit_enrolled_entries(&user, &entries, replace_all);
+                let res = backend.commit_enrolled_entries(&user, &entries, replace_all, token);
                 let _ = tx.send(ActionResult::CommandFeedback(res));
                 let snap = backend.collect_snapshot();
                 let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));
