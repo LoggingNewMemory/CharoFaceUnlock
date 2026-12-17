@@ -75,9 +75,9 @@ fn main() -> ExitCode {
             username,
             from,
             glasses,
-        } => {
-            commands::run_import_appearance(&cli.data_dir, &username, &from, glasses).map(|()| true)
-        }
+            replace,
+        } => commands::run_import_appearance(&cli.data_dir, &username, &from, glasses, replace)
+            .map(|()| true),
         Command::Auth {
             username,
             policy,

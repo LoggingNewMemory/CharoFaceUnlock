@@ -205,14 +205,17 @@ impl CameraPreviewController {
         self.skip_glasses_removal.store(true, Ordering::SeqCst);
     }
 
-    /// Takes the completed embedding vector batch once enrollment finishes.
-    pub fn take_completed_enrollment(&mut self) -> Option<Vec<EnrolledEmbedding>> {
+    /// Takes the completed enrollment mode & embedding vector batch once enrollment finishes.
+    pub fn take_completed_enrollment(
+        &mut self,
+    ) -> Option<(EnrollmentMode, Vec<EnrolledEmbedding>)> {
         let mut guard = self.enrollment_hud.lock().ok()?;
         let hud = guard.as_mut()?;
         let entries = hud.completed.take()?;
+        let mode = hud.mode;
         drop(guard);
         self.stop();
-        Some(entries)
+        Some((mode, entries))
     }
 
     /// Starts on-demand V4L2 preview with live YuNet + batched Eye-State CNN + MiniFASNet HUD.

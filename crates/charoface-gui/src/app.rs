@@ -400,7 +400,8 @@ impl CharoGuiApp {
         }
 
         // Check if an in-app enrollment finished capturing and commit all captured appearances via Polkit.
-        if let Some(entries) = self.camera.take_completed_enrollment() {
+        if let Some((mode, entries)) = self.camera.take_completed_enrollment() {
+            let replace_all = mode == EnrollmentMode::AutoDetect;
             self.latest_preview = None;
             self.latest_enroll_hud = None;
             self.preview_texture = None;
@@ -419,7 +420,7 @@ impl CharoGuiApp {
             let user = self.snapshot.profile.username.clone();
             let ctx_clone = ctx.clone();
             thread::spawn(move || {
-                let res = backend.commit_enrolled_entries(&user, &entries);
+                let res = backend.commit_enrolled_entries(&user, &entries, replace_all);
                 let _ = tx.send(ActionResult::CommandFeedback(res));
                 let snap = backend.collect_snapshot();
                 let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));

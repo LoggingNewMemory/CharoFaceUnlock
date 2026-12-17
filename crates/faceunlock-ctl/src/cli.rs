@@ -167,6 +167,10 @@ pub enum Command {
         /// Store imported vectors under the 'with glasses' appearance instead of standard.
         #[arg(long)]
         glasses: bool,
+
+        /// Replace the entire stored profile (clearing any previously enrolled appearances).
+        #[arg(long)]
+        replace: bool,
     },
 
     /// Request live authentication from the running `charoface` daemon over IPC.

@@ -104,6 +104,7 @@ pub trait SystemBackend: Send + Sync {
         &self,
         username: &str,
         entries: &[EnrolledEmbedding],
+        replace_all: bool,
     ) -> Result<String, String>;
     fn remove_profile(&self, username: &str, glasses_only: bool) -> Result<String, String>;
     fn restart_daemon(&self) -> Result<String, String>;
@@ -473,6 +474,7 @@ impl SystemBackend for LinuxSystemBackend {
         &self,
         username: &str,
         entries: &[EnrolledEmbedding],
+        replace_all: bool,
     ) -> Result<String, String> {
         let payload =
             encode_enrolled_batch(entries).map_err(|e| format!("Failed to encode batch: {e}"))?;
@@ -494,12 +496,16 @@ impl SystemBackend for LinuxSystemBackend {
                 .map_err(|e| format!("Failed to write temp batch: {e}"))?;
         }
 
-        let out = Command::new("pkexec")
-            .arg(&self.ctl_binary)
+        let mut cmd = Command::new("pkexec");
+        cmd.arg(&self.ctl_binary)
             .arg("import-appearance")
             .arg(username)
             .arg("--from")
-            .arg(&tmp_path)
+            .arg(&tmp_path);
+        if replace_all {
+            cmd.arg("--replace");
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("Failed to invoke pkexec faceunlock-ctl: {e}"))?;
         let _ = fs::remove_file(&tmp_path);

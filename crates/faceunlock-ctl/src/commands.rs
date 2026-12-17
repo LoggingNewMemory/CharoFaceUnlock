@@ -73,7 +73,8 @@ pub fn run_enroll(
     };
 
     let entries = capture_enrollment(paths, &mut camera, username, mode, opts)?;
-    let profile = save_or_merge_entries(&store, paths.data_dir, username, entries)?;
+    let replace_all = mode == EnrollmentMode::AutoDetect;
+    let profile = save_or_merge_entries(&store, paths.data_dir, username, entries, replace_all)?;
 
     println!(
         "Profile summary for '{}': {} total embeddings (standard: {}, glasses: {}).",
@@ -336,15 +337,16 @@ pub fn run_import_appearance(
     username: &str,
     from: &Path,
     glasses: bool,
+    replace: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(from)?;
     let entries = faceunlock_core::decode_enrolled_batch(&bytes)?;
     let store = BinaryFileProfileStore::new(data_dir);
-    if glasses {
+    if glasses && !replace {
         let _ =
             save_or_merge_appearance(&store, data_dir, username, Appearance::WithGlasses, entries)?;
     } else {
-        let _ = save_or_merge_entries(&store, data_dir, username, entries)?;
+        let _ = save_or_merge_entries(&store, data_dir, username, entries, replace)?;
     }
     let _ = std::fs::remove_file(from);
     Ok(())
@@ -355,34 +357,40 @@ fn save_or_merge_entries(
     data_dir: &Path,
     username: &str,
     entries: Vec<EnrolledEmbedding>,
+    replace_all: bool,
 ) -> Result<UserProfile, Box<dyn std::error::Error>> {
-    let mut standard = Vec::new();
-    let mut glasses = Vec::new();
-    for entry in entries {
-        match entry.appearance() {
-            Appearance::Standard => standard.push(entry),
-            Appearance::WithGlasses => glasses.push(entry),
+    let profile = if replace_all {
+        UserProfile::new(username, entries)?
+    } else {
+        let mut standard = Vec::new();
+        let mut glasses = Vec::new();
+        for entry in entries {
+            match entry.appearance() {
+                Appearance::Standard => standard.push(entry),
+                Appearance::WithGlasses => glasses.push(entry),
+            }
         }
-    }
 
-    let mut profile = match store.load(username) {
-        Ok(existing) => existing,
-        Err(_) => {
-            let seed = if !standard.is_empty() {
-                standard.clone()
-            } else {
-                glasses.clone()
-            };
-            UserProfile::new(username, seed)?
+        let mut profile = match store.load(username) {
+            Ok(existing) => existing,
+            Err(_) => {
+                let seed = if !standard.is_empty() {
+                    standard.clone()
+                } else {
+                    glasses.clone()
+                };
+                UserProfile::new(username, seed)?
+            }
+        };
+
+        if !standard.is_empty() {
+            profile.upsert_appearance(Appearance::Standard, standard)?;
         }
+        if !glasses.is_empty() {
+            profile.upsert_appearance(Appearance::WithGlasses, glasses)?;
+        }
+        profile
     };
-
-    if !standard.is_empty() {
-        profile.upsert_appearance(Appearance::Standard, standard)?;
-    }
-    if !glasses.is_empty() {
-        profile.upsert_appearance(Appearance::WithGlasses, glasses)?;
-    }
 
     let saved_path = match store.save(&profile) {
         Ok(path) => path,
@@ -709,5 +717,90 @@ pub fn run_daemon_auth(
             Ok(false)
         }
         other => Err(format!("Unexpected daemon response: {other:?}").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use faceunlock_core::{Embedding, encode_enrolled_batch};
+
+    #[test]
+    fn re_enroll_replace_updates_all_appearances_while_merge_preserves_other() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "charo_ctl_replace_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = BinaryFileProfileStore::new(&dir);
+
+        let emb_a = Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap();
+        let emb_b = Embedding::from_raw(&[0.0, 1.0, 0.0]).unwrap();
+        let emb_c = Embedding::from_raw(&[0.0, 0.0, 1.0]).unwrap();
+
+        // 1. Initial full enroll with both glasses + standard
+        let b1 = dir.join("b1.bin");
+        std::fs::write(
+            &b1,
+            encode_enrolled_batch(&[
+                EnrolledEmbedding::with_appearance(
+                    PoseTarget::Center,
+                    Appearance::WithGlasses,
+                    emb_a.clone(),
+                ),
+                EnrolledEmbedding::with_appearance(
+                    PoseTarget::Center,
+                    Appearance::Standard,
+                    emb_b.clone(),
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        run_import_appearance(&dir, "yamada", &b1, false, true).unwrap();
+        let p1 = store.load("yamada").unwrap();
+        assert_eq!(p1.count_for_appearance(Appearance::Standard), 1);
+        assert_eq!(p1.count_for_appearance(Appearance::WithGlasses), 1);
+
+        // 2. Full Re-enroll without glasses (replace=true) clears stale glasses vectors
+        let b2 = dir.join("b2.bin");
+        std::fs::write(
+            &b2,
+            encode_enrolled_batch(&[EnrolledEmbedding::with_appearance(
+                PoseTarget::Center,
+                Appearance::Standard,
+                emb_c.clone(),
+            )])
+            .unwrap(),
+        )
+        .unwrap();
+        run_import_appearance(&dir, "yamada", &b2, false, true).unwrap();
+        let p2 = store.load("yamada").unwrap();
+        assert_eq!(p2.count_for_appearance(Appearance::Standard), 1);
+        assert_eq!(p2.count_for_appearance(Appearance::WithGlasses), 0);
+
+        // 3. Single-pass Add Glasses (replace=false) merges without wiping standard
+        let b3 = dir.join("b3.bin");
+        std::fs::write(
+            &b3,
+            encode_enrolled_batch(&[EnrolledEmbedding::with_appearance(
+                PoseTarget::Center,
+                Appearance::WithGlasses,
+                emb_a,
+            )])
+            .unwrap(),
+        )
+        .unwrap();
+        run_import_appearance(&dir, "yamada", &b3, false, false).unwrap();
+        let p3 = store.load("yamada").unwrap();
+        assert_eq!(p3.count_for_appearance(Appearance::Standard), 1);
+        assert_eq!(p3.count_for_appearance(Appearance::WithGlasses), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
