@@ -125,8 +125,10 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
             app.queue_command(AppCommand::ToggleCameraPreview);
         }
 
-        ui.add_space(12.0);
-        render_viewfinder(app, ui, viewport_height);
+        if preview_running {
+            ui.add_space(12.0);
+            render_viewfinder(app, ui, viewport_height);
+        }
 
         if let Some(err) = app.camera.last_error() {
             ui.add_space(6.0);
@@ -140,11 +142,9 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
 }
 
 fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
-    let desired = Vec2::new(ui.available_width(), viewport_height);
-    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    let avail_w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, viewport_height), Sense::hover());
     let painter = ui.painter_at(rect);
-
-    painter.rect_filled(rect, CornerRadius::same(18), Palette::VIEWPORT_BG);
 
     if let Some(ref tex) = app.preview_texture
         && app.camera.is_running()
@@ -153,6 +153,7 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
         let scale = (rect.width() / tex_size.x).min(rect.height() / tex_size.y);
         let draw_size = tex_size * scale;
         let img_rect = Rect::from_center_size(rect.center(), draw_size);
+
         painter.image(
             tex.id(),
             img_rect,
@@ -180,33 +181,13 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
             }
         }
     } else {
-        let guide_rect = Rect::from_center_size(
+        painter.rect_filled(rect, CornerRadius::same(14), Palette::SURFACE_CONTAINER);
+        painter.text(
             rect.center(),
-            Vec2::new(rect.width() * 0.72, rect.height() * 0.68),
-        );
-        draw_corner_brackets(&painter, guide_rect, 18.0, Palette::GOLD_HIGHLIGHT);
-
-        let face_center = guide_rect.center();
-        draw_dashed_ellipse(&painter, face_center, 44.0, 56.0, Palette::GOLD_HIGHLIGHT);
-        let eye_y = face_center.y - 8.0;
-        for dx in [-16.0, 16.0] {
-            let ec = Pos2::new(face_center.x + dx, eye_y);
-            painter.circle_stroke(ec, 8.5, Stroke::new(1.3, Palette::GOLD_HIGHLIGHT));
-            painter.circle_filled(ec, 2.0, Palette::GOLD_HIGHLIGHT);
-        }
-        painter.line_segment(
-            [
-                Pos2::new(face_center.x, face_center.y - 2.0),
-                Pos2::new(face_center.x, face_center.y + 10.0),
-            ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 110)),
-        );
-        painter.line_segment(
-            [
-                Pos2::new(face_center.x - 10.0, face_center.y + 22.0),
-                Pos2::new(face_center.x + 10.0, face_center.y + 22.0),
-            ],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 110)),
+            egui::Align2::CENTER_CENTER,
+            "Starting camera...",
+            font_regular(12.5),
+            Palette::TEXT_SECONDARY,
         );
     }
 }
@@ -960,19 +941,4 @@ fn draw_corner_brackets(painter: &egui::Painter, rect: Rect, len: f32, color: Co
         ],
         s,
     );
-}
-
-fn draw_dashed_ellipse(painter: &egui::Painter, center: Pos2, rx: f32, ry: f32, color: Color32) {
-    let segments = 36;
-    let stroke = Stroke::new(
-        1.2,
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 170),
-    );
-    for i in (0..segments).step_by(2) {
-        let a0 = (i as f32 / segments as f32) * std::f32::consts::TAU;
-        let a1 = ((i + 1) as f32 / segments as f32) * std::f32::consts::TAU;
-        let p0 = Pos2::new(center.x + rx * a0.cos(), center.y + ry * a0.sin());
-        let p1 = Pos2::new(center.x + rx * a1.cos(), center.y + ry * a1.sin());
-        painter.line_segment([p0, p1], stroke);
-    }
 }

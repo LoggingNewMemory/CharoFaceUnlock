@@ -111,9 +111,6 @@ impl Palette {
     pub const ERROR_TINT: Color32 = Color32::from_rgb(0xFF, 0xDA, 0xD6);
     pub const ERROR_TEXT: Color32 = Color32::from_rgb(0x93, 0x00, 0x0A);
 
-    // Camera viewfinder
-    pub const VIEWPORT_BG: Color32 = Color32::from_rgb(0x30, 0x1A, 0x0D);
-
     // Disabled switch track
     pub const SWITCH_OFF: Color32 = Color32::from_rgb(0xDF, 0xD9, 0xD6);
 }
