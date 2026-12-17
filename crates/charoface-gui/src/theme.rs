@@ -389,20 +389,8 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let (radio_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                let center = radio_rect.center();
-                if selected {
-                    ui.painter().circle_filled(center, 7.5, Palette::PRIMARY);
-                    ui.painter().circle_filled(center, 3.0, Color32::WHITE);
-                } else {
-                    ui.painter().circle_stroke(
-                        center,
-                        7.0,
-                        Stroke::new(1.5, Palette::OUTLINE_VARIANT),
-                    );
-                }
-
+                // Reserve left gutter for the radio indicator; painted vertically centered below.
+                ui.add_space(28.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.add(
@@ -426,8 +414,18 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
             });
         });
 
+    let card_rect = inner.response.rect;
+    let center = Pos2::new(card_rect.left() + 22.0, card_rect.center().y);
+    if selected {
+        ui.painter().circle_filled(center, 7.5, Palette::PRIMARY);
+        ui.painter().circle_filled(center, 3.0, Color32::WHITE);
+    } else {
+        ui.painter()
+            .circle_stroke(center, 7.0, Stroke::new(1.5, Palette::OUTLINE_VARIANT));
+    }
+
     let response = ui
-        .interact(inner.response.rect, id, Sense::click())
+        .interact(card_rect, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.ctx().data_mut(|d| d.insert_temp(id, response.hovered()));
     response
@@ -491,12 +489,27 @@ pub fn soft_divider(ui: &mut Ui) {
     );
 }
 
+/// Draws a vertically centered left/right split row with explicit minimum row height `min_height`.
+pub fn split_row_centered(
+    ui: &mut Ui,
+    min_height: f32,
+    add_left: impl FnOnce(&mut Ui),
+    add_right: impl FnOnce(&mut Ui),
+) {
+    let row_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, min_height),
+        egui::Layout::left_to_right(Align::Center),
+        |ui| {
+            add_left(ui);
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), add_right);
+        },
+    );
+}
+
 /// Draws a right-aligned row helper (`left` content on left, `right` content on right).
 pub fn split_row(ui: &mut Ui, add_left: impl FnOnce(&mut Ui), add_right: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        add_left(ui);
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), add_right);
-    });
+    split_row_centered(ui, 24.0, add_left, add_right);
 }
 
 /// State passed into [`draw_radial_enrollment_ring`].

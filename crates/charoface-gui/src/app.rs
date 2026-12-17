@@ -74,7 +74,8 @@ pub struct CharoGuiApp {
     pub pam_dirty: bool,
     pub busy_action: bool,
     pub confirm_delete_profile: bool,
-    pub status_banner: Option<(PillTone, String)>,
+    pub status_banner: Option<(NavPage, PillTone, String)>,
+    pending_banner_page: NavPage,
     pub available_cameras: Vec<PathBuf>,
     pub camera: CameraPreviewController,
     paused_for_lock: Arc<AtomicBool>,
@@ -121,6 +122,7 @@ impl CharoGuiApp {
             busy_action: false,
             confirm_delete_profile: false,
             status_banner: None,
+            pending_banner_page: NavPage::Overview,
             available_cameras,
             camera,
             paused_for_lock,
@@ -167,7 +169,8 @@ impl CharoGuiApp {
                             "Look at the camera and blink once (Passive + Blink)..."
                         }
                     };
-                    self.status_banner = Some((PillTone::Gold, prompt.to_string()));
+                    self.status_banner =
+                        Some((NavPage::LivenessCamera, PillTone::Gold, prompt.to_string()));
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let user = self.snapshot.profile.username.clone();
@@ -210,6 +213,7 @@ impl CharoGuiApp {
                 AppCommand::CancelEnrollment => {
                     self.stop_camera_and_clear();
                     self.status_banner = Some((
+                        NavPage::FaceProfiles,
                         PillTone::Neutral,
                         "Face enrollment cancelled; webcam released.".to_string(),
                     ));
@@ -217,7 +221,9 @@ impl CharoGuiApp {
                 AppCommand::RemoveProfile { glasses_only } => {
                     self.confirm_delete_profile = false;
                     self.busy_action = true;
+                    self.pending_banner_page = NavPage::FaceProfiles;
                     self.status_banner = Some((
+                        NavPage::FaceProfiles,
                         PillTone::Gold,
                         "Updating face profile via Polkit (pkexec)...".to_string(),
                     ));
@@ -248,12 +254,14 @@ impl CharoGuiApp {
                         })
                         .collect();
                     self.busy_action = true;
+                    self.pending_banner_page = self.active_page;
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let policy = self.selected_policy;
                     let timeout_ms = self.pam_timeout_ms;
                     let ctx_clone = ctx.clone();
                     self.status_banner = Some((
+                        self.active_page,
                         PillTone::Gold,
                         "Syncing /etc/pam.d/* via Polkit (pkexec)...".to_string(),
                     ));
@@ -278,7 +286,9 @@ impl CharoGuiApp {
                 }
                 AppCommand::RemoveAllPam => {
                     self.busy_action = true;
+                    self.pending_banner_page = NavPage::PamServices;
                     self.status_banner = Some((
+                        NavPage::PamServices,
                         PillTone::Gold,
                         "Removing pam_faceunlock.so from /etc/pam.d/* via Polkit...".to_string(),
                     ));
@@ -296,7 +306,9 @@ impl CharoGuiApp {
                 AppCommand::RestartDaemon => {
                     self.stop_camera_and_clear();
                     self.busy_action = true;
+                    self.pending_banner_page = NavPage::DaemonModels;
                     self.status_banner = Some((
+                        NavPage::DaemonModels,
                         PillTone::Gold,
                         "Restarting charoface.service via Polkit...".to_string(),
                     ));
@@ -345,6 +357,7 @@ impl CharoGuiApp {
                             elapsed_ms,
                         } => {
                             self.status_banner = Some((
+                                NavPage::LivenessCamera,
                                 PillTone::Emerald,
                                 format!(
                                     "Authenticated '{}' in {} ms (cosine similarity {:.3})",
@@ -353,7 +366,8 @@ impl CharoGuiApp {
                             ));
                         }
                         LiveAuthOutcome::Failed { message } => {
-                            self.status_banner = Some((PillTone::Error, message));
+                            self.status_banner =
+                                Some((NavPage::LivenessCamera, PillTone::Error, message));
                         }
                     }
                     if self.resume_preview_after_auth {
@@ -371,13 +385,14 @@ impl CharoGuiApp {
                 }
                 ActionResult::CommandFeedback(res) => {
                     self.busy_action = false;
+                    let page = self.pending_banner_page;
                     match res {
                         Ok(msg) => {
                             self.pam_dirty = false;
-                            self.status_banner = Some((PillTone::Emerald, msg));
+                            self.status_banner = Some((page, PillTone::Emerald, msg));
                         }
                         Err(err) => {
-                            self.status_banner = Some((PillTone::Error, err));
+                            self.status_banner = Some((page, PillTone::Error, err));
                         }
                     }
                 }
@@ -390,7 +405,9 @@ impl CharoGuiApp {
             self.latest_enroll_hud = None;
             self.preview_texture = None;
             self.busy_action = true;
+            self.pending_banner_page = NavPage::FaceProfiles;
             self.status_banner = Some((
+                NavPage::FaceProfiles,
                 PillTone::Gold,
                 format!(
                     "Captured {} embeddings — saving to profile via Polkit...",
@@ -442,23 +459,29 @@ impl CharoGuiApp {
                     .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if let Some(ref icon_tex) = self.brand_icon {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                        ui.painter().image(
-                            icon_tex.id(),
-                            rect,
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
+                let brand_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    Vec2::new(brand_w, 32.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(ref icon_tex) = self.brand_icon {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                            ui.painter().image(
+                                icon_tex.id(),
+                                rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                        ui.label(
+                            RichText::new("Charo Face Unlock")
+                                .font(font_semibold(15.0))
+                                .color(Palette::PRIMARY_DARK),
                         );
-                    }
-                    ui.label(
-                        RichText::new("Charo Face Unlock")
-                            .font(font_semibold(15.0))
-                            .color(Palette::PRIMARY_DARK),
-                    );
-                });
+                    },
+                );
 
                 ui.add_space(22.0);
 
