@@ -45,13 +45,10 @@ pub enum CameraMode {
     Enroll(EnrollmentMode),
 }
 
-/// Live enrollment state rendered inside the circular 60-tick Enrollment Studio.
+/// Live enrollment state rendered inside the circular enrollment camera view.
 #[derive(Debug, Clone)]
 pub struct EnrollmentHud {
     pub mode: EnrollmentMode,
-    pub appearance: Appearance,
-    pub two_step: bool,
-    pub glasses_detected: bool,
     pub awaiting_glasses_removal: bool,
     pub glasses_clear_frames: usize,
     pub glasses_clear_required: usize,
@@ -61,22 +58,13 @@ pub struct EnrollmentHud {
     pub pose_counts: [usize; 5],
     pub frames_per_pose: usize,
     pub blink_stage: bool,
-    pub yaw_deg: Option<f32>,
-    pub pitch_deg: Option<f32>,
     pub completed: Option<Vec<EnrolledEmbedding>>,
 }
 
 impl EnrollmentHud {
     fn new(mode: EnrollmentMode, frames_per_pose: usize) -> Self {
-        let appearance = match mode {
-            EnrollmentMode::AutoDetect => Appearance::Standard,
-            EnrollmentMode::Single(app) => app,
-        };
         Self {
             mode,
-            appearance,
-            two_step: false,
-            glasses_detected: appearance == Appearance::WithGlasses,
             awaiting_glasses_removal: false,
             glasses_clear_frames: 0,
             glasses_clear_required: 5,
@@ -86,8 +74,6 @@ impl EnrollmentHud {
             pose_counts: [0; 5],
             frames_per_pose,
             blink_stage: false,
-            yaw_deg: None,
-            pitch_deg: None,
             completed: None,
         }
     }
@@ -486,31 +472,16 @@ impl CameraPreviewController {
                                         "Please remove sunglasses (clear glasses are fine)."
                                             .to_string();
                                 }
-                                EnrollmentStep::FramingProgress {
-                                    glasses_detected, ..
-                                } => {
-                                    hud.glasses_detected = glasses_detected;
+                                EnrollmentStep::FramingProgress { .. } => {
                                     hud.stage_label = "Position Your Face".to_string();
                                     hud.guidance = "Hold steady...".to_string();
                                 }
-                                EnrollmentStep::BlinkProgress {
-                                    appearance,
-                                    two_step,
-                                    ..
-                                } => {
-                                    hud.appearance = appearance;
-                                    hud.two_step = two_step;
-                                    hud.glasses_detected = appearance == Appearance::WithGlasses;
+                                EnrollmentStep::BlinkProgress { .. } => {
                                     hud.blink_stage = true;
                                     hud.stage_label = "Blink Once".to_string();
                                     hud.guidance = "Blink naturally once to continue.".to_string();
                                 }
-                                EnrollmentStep::BlinkVerified {
-                                    appearance,
-                                    two_step,
-                                } => {
-                                    hud.appearance = appearance;
-                                    hud.two_step = two_step;
+                                EnrollmentStep::BlinkVerified { .. } => {
                                     hud.blink_stage = false;
                                     hud.stage_label = "Scan Your Face".to_string();
                                     hud.guidance =
@@ -520,13 +491,10 @@ impl CameraPreviewController {
                                     appearance,
                                     two_step,
                                     target,
-                                    current,
                                     captured,
                                     pose_index,
                                     ..
                                 } => {
-                                    hud.appearance = appearance;
-                                    hud.two_step = two_step;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
                                     hud.stage_label = pose_stage_label(appearance, two_step);
@@ -535,20 +503,15 @@ impl CameraPreviewController {
                                     if pose_index < 5 {
                                         hud.pose_counts[pose_index] = captured;
                                     }
-                                    hud.yaw_deg = Some(current.yaw_deg);
-                                    hud.pitch_deg = Some(current.pitch_deg);
                                 }
                                 EnrollmentStep::PoseSampleCaptured {
                                     appearance,
                                     two_step,
                                     target,
-                                    current,
                                     captured,
                                     pose_index,
                                     ..
                                 } => {
-                                    hud.appearance = appearance;
-                                    hud.two_step = two_step;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
                                     hud.stage_label = pose_stage_label(appearance, two_step);
@@ -557,8 +520,6 @@ impl CameraPreviewController {
                                     if pose_index < 5 {
                                         hud.pose_counts[pose_index] = captured;
                                     }
-                                    hud.yaw_deg = Some(current.yaw_deg);
-                                    hud.pitch_deg = Some(current.pitch_deg);
                                 }
                                 EnrollmentStep::AwaitGlassesRemoval {
                                     clear_frames,
@@ -590,7 +551,6 @@ impl CameraPreviewController {
                                 EnrollmentStep::GlassesRemovalVerified => {
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
-                                    hud.appearance = Appearance::Standard;
                                     hud.pose_counts = [0; 5];
                                     hud.active_pose = Some(PoseTarget::Center);
                                     hud.stage_label = "Scan Without Glasses".to_string();

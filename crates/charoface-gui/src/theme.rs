@@ -495,11 +495,49 @@ pub struct RadialRingState<'a> {
     pub frames_per_pose: usize,
     pub active_pose: Option<faceunlock_core::PoseTarget>,
     pub blink_stage: bool,
+    pub awaiting_glasses_removal: bool,
+    pub glasses_clear_frames: usize,
+    pub glasses_clear_required: usize,
     pub time_secs: f64,
 }
 
-/// Draws a **60-tick circular radial progress ring** around the mirrored circular enrollment
-/// camera aperture, styled in the warm Stitch palette (emerald captured, honey gold active).
+fn draw_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+    width: f32,
+    color: Color32,
+) {
+    let sweep = sweep_rad.clamp(0.0, std::f32::consts::TAU);
+    if sweep <= 0.001 {
+        return;
+    }
+    if sweep >= std::f32::consts::TAU - 0.005 {
+        painter.circle_stroke(center, radius, Stroke::new(width, color));
+        return;
+    }
+
+    let steps = ((sweep / std::f32::consts::TAU) * 96.0).ceil().max(8.0) as usize;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let a = start_rad + sweep * t;
+        pts.push(center + Vec2::new(a.cos(), a.sin()) * radius);
+    }
+    painter.add(egui::Shape::line(pts.clone(), Stroke::new(width, color)));
+    // Rounded end caps
+    let cap_r = width * 0.5;
+    if let Some(&first) = pts.first() {
+        painter.circle_filled(first, cap_r, color);
+    }
+    if let Some(&last) = pts.last() {
+        painter.circle_filled(last, cap_r, color);
+    }
+}
+
+/// Draws a smooth circular progress ring around the mirrored circular enrollment camera aperture.
 pub fn draw_radial_enrollment_ring(
     painter: &egui::Painter,
     center: Pos2,
@@ -508,85 +546,129 @@ pub fn draw_radial_enrollment_ring(
 ) {
     use faceunlock_core::PoseTarget;
 
-    let inner_r = aperture_radius + 10.0;
-    let base_len = 11.0;
-    let active_len = 17.0;
+    let ring_r = aperture_radius + 11.0;
+    let track_w = 7.0;
     let req = state.frames_per_pose.max(1);
+    let top_rad = -std::f32::consts::FRAC_PI_2;
 
-    let ring_col = if state.blink_stage {
+    // Subtle hairline border hugging the circular aperture
+    let border_col = if state.blink_stage || state.awaiting_glasses_removal {
         Palette::GOLD_HIGHLIGHT
     } else {
-        Palette::OUTLINE_VARIANT
+        Palette::OUTLINE_SOFT
     };
-    painter.circle_stroke(center, aperture_radius + 2.0, Stroke::new(1.6, ring_col));
+    painter.circle_stroke(center, aperture_radius + 1.5, Stroke::new(1.5, border_col));
 
-    for i in 0..60 {
-        let angle_deg = (i as f32) * 6.0 - 90.0;
-        let angle_rad = angle_deg.to_radians();
+    // Circular progress track
+    painter.circle_stroke(
+        center,
+        ring_r,
+        Stroke::new(track_w, Palette::OUTLINE_VARIANT),
+    );
 
-        let norm_deg = ((angle_deg + 180.0).rem_euclid(360.0)) - 180.0;
-        let (pose_idx, slot_in_zone) = if (-126.0..-54.0).contains(&norm_deg) {
-            (1usize, ((norm_deg + 126.0) / 6.0) as usize) // Up
-        } else if (-36.0..36.0).contains(&norm_deg) {
-            (4usize, ((norm_deg + 36.0) / 6.0) as usize) // Right
-        } else if (54.0..126.0).contains(&norm_deg) {
-            (2usize, ((norm_deg - 54.0) / 6.0) as usize) // Down
-        } else if !(-144.0..144.0).contains(&norm_deg) {
-            let shifted = if norm_deg >= 144.0 {
-                norm_deg - 144.0
-            } else {
-                norm_deg + 216.0
-            };
-            (3usize, (shifted / 6.0) as usize) // Left
-        } else {
-            (0usize, i % 12) // Center
-        };
-
-        let captured = state.pose_counts[pose_idx].min(req);
-        let filled_ticks = (captured * 12) / req;
-        let is_captured = slot_in_zone < filled_ticks;
-        let is_active_zone = state.active_pose == Some(PoseTarget::ALL[pose_idx]);
-
-        let (len, width, color) = if state.blink_stage {
-            let wave = ((angle_rad - (state.time_secs as f32 * 3.2)).cos() * 0.5 + 0.5).powf(2.0);
-            let l = base_len + wave * 5.0;
-            let c = if wave > 0.55 {
-                Palette::GOLD_HIGHLIGHT
-            } else {
-                Palette::OUTLINE_VARIANT
-            };
-            (l, 2.6, c)
-        } else if is_captured {
-            (active_len, 3.0, Palette::EMERALD_DOT)
-        } else if is_active_zone {
-            let pulse = ((state.time_secs as f32 * 4.5).sin() * 0.5 + 0.5) * 3.5;
-            (base_len + 2.0 + pulse, 2.8, Palette::GOLD_HIGHLIGHT)
-        } else {
-            (base_len, 2.4, Palette::OUTLINE_VARIANT)
-        };
-
-        let dir = Vec2::new(angle_rad.cos(), angle_rad.sin());
-        let p0 = center + dir * inner_r;
-        let p1 = center + dir * (inner_r + len);
-        painter.line_segment([p0, p1], Stroke::new(width, color));
-    }
-
-    if let Some(target) = state.active_pose {
-        let cue = match target {
-            PoseTarget::Center => None,
-            PoseTarget::Up => Some((Pos2::new(center.x, center.y - inner_r - 28.0), "Look Up")),
-            PoseTarget::Down => Some((Pos2::new(center.x, center.y + inner_r + 28.0), "Look Down")),
-            PoseTarget::Left => Some((Pos2::new(center.x - inner_r - 44.0, center.y), "Left")),
-            PoseTarget::Right => Some((Pos2::new(center.x + inner_r + 46.0, center.y), "Right")),
-        };
-        if let Some((pos, text)) = cue {
-            painter.text(
-                pos,
-                egui::Align2::CENTER_CENTER,
-                text,
-                font_semibold(12.0),
-                Palette::PRIMARY_DARK,
+    if state.awaiting_glasses_removal {
+        if state.glasses_clear_frames > 0 {
+            let denom = state.glasses_clear_required.max(1) as f32;
+            let frac = (state.glasses_clear_frames as f32 / denom).clamp(0.0, 1.0);
+            draw_arc(
+                painter,
+                center,
+                ring_r,
+                top_rad,
+                frac * std::f32::consts::TAU,
+                track_w,
+                Palette::GOLD_HIGHLIGHT,
             );
+        } else {
+            let orbit = (state.time_secs as f32 * 2.4) % std::f32::consts::TAU;
+            draw_arc(
+                painter,
+                center,
+                ring_r,
+                top_rad + orbit,
+                75.0_f32.to_radians(),
+                track_w,
+                Palette::GOLD_HIGHLIGHT,
+            );
+        }
+    } else if state.blink_stage {
+        let orbit = (state.time_secs as f32 * 2.8) % std::f32::consts::TAU;
+        draw_arc(
+            painter,
+            center,
+            ring_r,
+            top_rad + orbit,
+            75.0_f32.to_radians(),
+            track_w,
+            Palette::GOLD_HIGHLIGHT,
+        );
+    } else {
+        let captured_total: usize = state.pose_counts.iter().map(|&c| c.min(req)).sum();
+        let total_needed = (state.pose_counts.len() * req).max(1);
+        let progress = (captured_total as f32 / total_needed as f32).clamp(0.0, 1.0);
+
+        draw_arc(
+            painter,
+            center,
+            ring_r,
+            top_rad,
+            progress * std::f32::consts::TAU,
+            track_w,
+            Palette::EMERALD_DOT,
+        );
+
+        // Directional outer highlight & cue for Up / Down / Left / Right
+        if let Some(target) = state.active_pose {
+            let dir_info = match target {
+                PoseTarget::Center => None,
+                PoseTarget::Up => Some((
+                    -90.0_f32,
+                    Pos2::new(center.x, center.y - ring_r - 22.0),
+                    "Look Up",
+                )),
+                PoseTarget::Down => Some((
+                    90.0_f32,
+                    Pos2::new(center.x, center.y + ring_r + 22.0),
+                    "Look Down",
+                )),
+                PoseTarget::Left => Some((
+                    180.0_f32,
+                    Pos2::new(center.x - ring_r - 36.0, center.y),
+                    "Left",
+                )),
+                PoseTarget::Right => Some((
+                    0.0_f32,
+                    Pos2::new(center.x + ring_r + 38.0, center.y),
+                    "Right",
+                )),
+            };
+
+            if let Some((center_deg, label_pos, text)) = dir_info {
+                let pulse = 0.55 + 0.45 * ((state.time_secs as f32 * 4.5).sin() * 0.5 + 0.5);
+                let span_deg = 52.0;
+                let col = Color32::from_rgba_unmultiplied(
+                    Palette::GOLD_HIGHLIGHT.r(),
+                    Palette::GOLD_HIGHLIGHT.g(),
+                    Palette::GOLD_HIGHLIGHT.b(),
+                    (pulse * 255.0) as u8,
+                );
+                draw_arc(
+                    painter,
+                    center,
+                    ring_r + 8.0,
+                    (center_deg - span_deg * 0.5).to_radians(),
+                    span_deg.to_radians(),
+                    3.2,
+                    col,
+                );
+                painter.text(
+                    label_pos,
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    font_semibold(12.0),
+                    Palette::PRIMARY_DARK,
+                );
+            }
         }
     }
 }

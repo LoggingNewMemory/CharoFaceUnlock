@@ -21,7 +21,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
-use faceunlock_core::{Appearance, AuthPolicy, PoseTarget};
+use faceunlock_core::AuthPolicy;
 use faceunlock_vision::EnrollmentMode;
 
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
@@ -195,7 +195,7 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
     }
 }
 
-/// Circular mirrored camera aperture with 60-tick radial progress ring for face enrollment.
+/// Circular mirrored camera aperture with smooth circular progress ring for face enrollment.
 fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &EnrollmentHud) {
     let mut cancel_now = false;
 
@@ -206,27 +206,12 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
             42.0,
             |ui| {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(&hud.stage_label)
-                                .font(font_semibold(16.0))
-                                .color(Palette::PRIMARY_DARK),
-                        );
-                        if hud.two_step && !hud.awaiting_glasses_removal {
-                            let (badge, tone) = if hud.appearance == Appearance::WithGlasses {
-                                ("Glasses · Step 1 of 2", PillTone::Gold)
-                            } else {
-                                ("Without Glasses · Step 2 of 2", PillTone::Emerald)
-                            };
-                            status_pill(ui, badge, tone, true);
-                        } else if hud.mode == EnrollmentMode::AutoDetect
-                            && hud.glasses_detected
-                            && !hud.awaiting_glasses_removal
-                        {
-                            status_pill(ui, "Glasses Detected", PillTone::Gold, false);
-                        }
-                    });
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(
+                        RichText::new(&hud.stage_label)
+                            .font(font_semibold(16.0))
+                            .color(Palette::PRIMARY_DARK),
+                    );
                     ui.label(
                         RichText::new(&hud.guidance)
                             .font(font_semibold(13.0))
@@ -244,11 +229,11 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
         ui.add_space(10.0);
 
         let avail_w = ui.available_width();
-        let studio_h = 300.0;
+        let studio_h = 285.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, studio_h), Sense::hover());
         let painter = ui.painter_at(rect);
         let center = rect.center();
-        let aperture_radius = 100.0;
+        let aperture_radius = 104.0;
         let aperture_rect = Rect::from_center_size(center, Vec2::splat(aperture_radius * 2.0));
 
         painter.circle_filled(center, aperture_radius, Palette::SURFACE_CONTAINER);
@@ -282,40 +267,13 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                 frames_per_pose: hud.frames_per_pose,
                 active_pose: hud.active_pose,
                 blink_stage: hud.blink_stage,
+                awaiting_glasses_removal: hud.awaiting_glasses_removal,
+                glasses_clear_frames: hud.glasses_clear_frames,
+                glasses_clear_required: hud.glasses_clear_required,
                 time_secs,
             },
         );
         ui.ctx().request_repaint();
-
-        ui.add_space(10.0);
-
-        // Progress chips: removal status while waiting for glasses off, otherwise 5 pose chips
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            if hud.awaiting_glasses_removal {
-                status_pill(ui, "With Glasses Complete", PillTone::Emerald, true);
-                let label = if hud.glasses_clear_frames > 0 {
-                    "Confirming glasses removed..."
-                } else {
-                    "Waiting for glasses to be removed..."
-                };
-                status_pill(ui, label, PillTone::Gold, false);
-            } else {
-                for (i, pose) in PoseTarget::ALL.iter().enumerate() {
-                    let count = hud.pose_counts[i];
-                    let req = hud.frames_per_pose;
-                    let done = count >= req;
-                    let tone = if done {
-                        PillTone::Emerald
-                    } else if hud.active_pose == Some(*pose) {
-                        PillTone::Gold
-                    } else {
-                        PillTone::Neutral
-                    };
-                    status_pill(ui, &format!("{pose:?}"), tone, done);
-                }
-            }
-        });
     });
 
     if cancel_now {
