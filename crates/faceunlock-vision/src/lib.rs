@@ -50,8 +50,8 @@ pub use facemesh::{
 };
 pub use frame::Frame;
 pub use glasses::{
-    AlignedGlassesDetector, DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD,
-    GlassesDetectorConfig,
+    DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD, FACE_ATTRIB_INPUT_SIZE,
+    FaceAttribConfig, FaceAttribNetGlassesDetector, preprocess_face_attrib_rgb,
 };
 pub use liveness::{
     MINIFASNET_INPUT_SIZE, MINIFASNET_V1SE_SCALE, MINIFASNET_V2_SCALE, MiniFasNetConfig,

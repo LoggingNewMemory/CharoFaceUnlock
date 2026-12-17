@@ -29,9 +29,10 @@ use eframe::egui;
 use faceunlock_core::{Appearance, BoundingBox, EnrolledEmbedding, Point2D, PoseTarget};
 use faceunlock_vision::{
     CameraConfig, EnrollmentConfig, EnrollmentMode, EnrollmentSession, EnrollmentStep,
-    EyeBlinkConfig, EyeStateConfig, FaceDetector, FaceMeshConfig, FaceMeshDetector, FrameSource,
-    InferenceConfig, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder,
-    MrlEyeStateClassifier, V4lCamera, YuNetConfig, YuNetDetector,
+    EyeBlinkConfig, EyeStateConfig, FaceAttribConfig, FaceAttribNetGlassesDetector, FaceDetector,
+    FaceMeshConfig, FaceMeshDetector, FrameSource, InferenceConfig, MiniFasNetEnsemble,
+    MobileFaceNetConfig, MobileFaceNetEmbedder, MrlEyeStateClassifier, V4lCamera, YuNetConfig,
+    YuNetDetector,
 };
 
 use crate::system::resolve_models_dir;
@@ -390,6 +391,17 @@ impl CameraPreviewController {
                 InferenceConfig::default(),
             )
             .ok();
+            let glasses = if mode == EnrollmentMode::AutoDetect {
+                let primary = models_dir.join("face_attrib_net.onnx");
+                let path = if primary.exists() {
+                    primary
+                } else {
+                    PathBuf::from("models/face_attrib_net.onnx")
+                };
+                FaceAttribNetGlassesDetector::from_file(path, FaceAttribConfig::default()).ok()
+            } else {
+                None
+            };
 
             let cfg = CameraConfig::default()
                 .with_device(&device)
@@ -416,7 +428,7 @@ impl CameraPreviewController {
             };
 
             let mut session = EnrollmentSession::new(
-                detector, liveness, landmarks, eye_state, embedder, enroll_cfg,
+                detector, liveness, landmarks, eye_state, embedder, glasses, enroll_cfg,
             );
 
             while running.load(Ordering::Relaxed) {

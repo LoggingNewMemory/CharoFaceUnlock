@@ -14,413 +14,334 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Zero-dependency pure-Rust eyeglasses detector operating on the canonical
-//! `112x112` ArcFace aligned face canvas (`ARCFACE_REF_112`).
+//! Qualcomm `FaceAttribNet` ONNX Runtime wrapper for real-time eyeglasses and
+//! sunglasses presence detection during face enrollment.
 //!
-//! Because eye centers are locked to `(38.3, 51.7)` and `(73.5, 51.5)` after
-//! similarity alignment, eyeglasses leave directional, bilaterally symmetric
-//! gradient signatures at three fixed anatomical zones while avoiding eyebrows:
-//! 1. **Nose bridge (`x ∈ [50..62], y ∈ [45..56]`)**: coherent horizontal bar
-//!    (`|mean_x(Gy)|`) across the smooth vertical nose bridge.
-//! 2. **Under-eye rims (`x ∈ [28..48]` & `[64..84], y ∈ [59..69]`)**: bilateral
-//!    coherent horizontal lower-frame edges across three arc segments per eye.
-//! 3. **Outer temple rims (`x ∈ [18..28]` & `[84..94], y ∈ [44..58]`)**: bilateral
-//!    coherent vertical outer-frame edges (`|mean_y(Gx)|`).
-//!
-//! All three responses are normalized by the subject's own cheek gradient and face
-//! contrast so brightness, skin tone, and webcam sharpness cancel out.
+//! Model specification (`face_attrib_net.onnx`, BSD-3-Clause):
+//! - Input: `[1, 3, 128, 128]` RGB float32 in `[0.0, 1.0]` (`resize_pad` letterboxed
+//!   face crop; mean/std normalization `(x - 0.5) / 0.50196078` is baked inside the graph).
+//! - Output: `[1, 5]` independent binary head probabilities in `[0.0, 1.0]`:
+//!   `[left_eye_open, right_eye_open, eyeglasses, mask, sunglasses]`.
 
-use crate::align::ARCFACE_IMAGE_SIZE;
+use std::path::Path;
+
+use faceunlock_core::BoundingBox;
+use ort::session::Session;
+use ort::value::{Tensor, ValueType};
+use tracing::debug;
+
 use crate::error::VisionError;
 use crate::frame::Frame;
+use crate::runtime::{InferenceConfig, build_session_from_file};
 use crate::traits::{GlassesAssessment, GlassesDetector};
+
+/// Default square input resolution expected by Qualcomm `FaceAttribNet` (`128x128`).
+pub const FACE_ATTRIB_INPUT_SIZE: u32 = 128;
 
 /// Default probability threshold above which a subject is classified as wearing glasses.
 pub const DEFAULT_GLASSES_DETECT_THRESHOLD: f32 = 0.50;
 
-/// Default probability threshold below which glasses are considered removed (hysteresis).
-pub const DEFAULT_GLASSES_REMOVED_THRESHOLD: f32 = 0.38;
+/// Default probability threshold at/below which glasses are confirmed removed (deep hysteresis).
+pub const DEFAULT_GLASSES_REMOVED_THRESHOLD: f32 = 0.25;
 
-const W: usize = ARCFACE_IMAGE_SIZE as usize;
-const H: usize = ARCFACE_IMAGE_SIZE as usize;
-
-/// Tunable calibration parameters for [`AlignedGlassesDetector`].
-#[derive(Debug, Clone, Copy)]
-pub struct GlassesDetectorConfig {
-    /// Minimum normalization denominator so flat/dim frames do not amplify noise.
-    pub min_ref_gradient: f32,
-    /// Bridge normalized response at which `bridge_score` begins rising above 0.
-    pub bridge_low: f32,
-    /// Bridge normalized response at which `bridge_score` saturates at 1.
-    pub bridge_high: f32,
-    /// Under-eye rim normalized response at which `rim_score` begins rising above 0.
-    pub rim_low: f32,
-    /// Under-eye rim normalized response at which `rim_score` saturates at 1.
-    pub rim_high: f32,
-    /// Outer-temple normalized response at which `temple_score` begins rising above 0.
-    pub temple_low: f32,
-    /// Outer-temple normalized response at which `temple_score` saturates at 1.
-    pub temple_high: f32,
+/// Configuration for [`FaceAttribNetGlassesDetector`].
+#[derive(Debug, Clone)]
+pub struct FaceAttribConfig {
+    /// Model input width (overridden from ONNX graph metadata when static; default `128`).
+    pub input_width: u32,
+    /// Model input height (overridden from ONNX graph metadata when static; default `128`).
+    pub input_height: u32,
+    /// Fractional margin to expand the detected face bounding box on each side (default `0.0`).
+    pub crop_margin: f32,
+    /// ONNX Runtime session configuration.
+    pub inference: InferenceConfig,
 }
 
-impl Default for GlassesDetectorConfig {
+impl Default for FaceAttribConfig {
     fn default() -> Self {
         Self {
-            min_ref_gradient: 4.0,
-            bridge_low: 0.45,
-            bridge_high: 2.10,
-            rim_low: 0.42,
-            rim_high: 1.90,
-            temple_low: 0.50,
-            temple_high: 2.20,
+            input_width: FACE_ATTRIB_INPUT_SIZE,
+            input_height: FACE_ATTRIB_INPUT_SIZE,
+            crop_margin: 0.0,
+            inference: InferenceConfig::default(),
         }
     }
 }
 
-/// Pure-Rust directional edge & bilateral symmetry eyeglasses detector on `112x112` aligned faces.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AlignedGlassesDetector {
-    config: GlassesDetectorConfig,
+/// ONNX Runtime wrapper for Qualcomm `FaceAttribNet` (`face_attrib_net.onnx`).
+///
+/// Only loaded transiently during enrollment (never loaded by the background `charoface`
+/// authentication daemon), so daemon idle RAM remains unchanged.
+pub struct FaceAttribNetGlassesDetector {
+    session: Session,
+    input_name: String,
+    output_name: String,
+    input_width: u32,
+    input_height: u32,
+    crop_margin: f32,
 }
 
-impl AlignedGlassesDetector {
-    pub fn new(config: GlassesDetectorConfig) -> Self {
-        Self { config }
-    }
-}
+impl FaceAttribNetGlassesDetector {
+    /// Loads `face_attrib_net.onnx` from disk and inspects its input/output tensor metadata.
+    pub fn from_file(
+        model_path: impl AsRef<Path>,
+        config: FaceAttribConfig,
+    ) -> Result<Self, VisionError> {
+        let session = build_session_from_file(model_path, &config.inference)?;
 
-impl GlassesDetector for AlignedGlassesDetector {
-    fn assess_aligned(&mut self, aligned_face: &Frame) -> Result<GlassesAssessment, VisionError> {
-        if aligned_face.width() != ARCFACE_IMAGE_SIZE || aligned_face.height() != ARCFACE_IMAGE_SIZE
+        let input = session
+            .inputs()
+            .first()
+            .ok_or_else(|| VisionError::ModelIo("face_attrib_net model has no inputs".into()))?;
+        let output = session
+            .outputs()
+            .first()
+            .ok_or_else(|| VisionError::ModelIo("face_attrib_net model has no outputs".into()))?;
+
+        let input_name = input.name().to_owned();
+        let output_name = output.name().to_owned();
+
+        let mut input_height = config.input_height.max(1);
+        let mut input_width = config.input_width.max(1);
+        if let ValueType::Tensor { shape, .. } = input.dtype()
+            && shape.len() == 4
         {
-            return Err(VisionError::InvalidDimensions {
-                width: aligned_face.width(),
-                height: aligned_face.height(),
-            });
-        }
-
-        // 1. Convert 112x112 RGB to BT.601 grayscale and smooth with a 3x3 Gaussian kernel
-        //    to suppress single-pixel sensor noise while preserving 1-2px eyeglass rims.
-        let rgb = aligned_face.as_rgb();
-        let mut raw_gray = [0.0_f32; W * H];
-        for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
-            raw_gray[i] = 0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32;
-        }
-
-        let mut gray = raw_gray;
-        for y in 1..(H - 1) {
-            for x in 1..(W - 1) {
-                let idx = y * W + x;
-                let s = raw_gray[idx - W - 1]
-                    + 2.0 * raw_gray[idx - W]
-                    + raw_gray[idx - W + 1]
-                    + 2.0 * raw_gray[idx - 1]
-                    + 4.0 * raw_gray[idx]
-                    + 2.0 * raw_gray[idx + 1]
-                    + raw_gray[idx + W - 1]
-                    + 2.0 * raw_gray[idx + W]
-                    + raw_gray[idx + W + 1];
-                gray[idx] = s * (1.0 / 16.0);
+            if shape[2] > 0 {
+                input_height = shape[2] as u32;
+            }
+            if shape[3] > 0 {
+                input_width = shape[3] as u32;
             }
         }
 
-        // 2. Compute signed Sobel gradients Gx, Gy scaled by 1/8 (intensity units).
-        let mut gx = [0.0_f32; W * H];
-        let mut gy = [0.0_f32; W * H];
-        for y in 1..(H - 1) {
-            for x in 1..(W - 1) {
-                let idx = y * W + x;
-                let tl = gray[idx - W - 1];
-                let tc = gray[idx - W];
-                let tr = gray[idx - W + 1];
-                let ml = gray[idx - 1];
-                let mr = gray[idx + 1];
-                let bl = gray[idx + W - 1];
-                let bc = gray[idx + W];
-                let br = gray[idx + W + 1];
+        debug!(
+            input = %input_name,
+            output = %output_name,
+            width = input_width,
+            height = input_height,
+            "Loaded FaceAttribNet glasses classifier"
+        );
 
-                gx[idx] = ((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl)) * 0.125;
-                gy[idx] = ((bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr)) * 0.125;
+        Ok(Self {
+            session,
+            input_name,
+            output_name,
+            input_width,
+            input_height,
+            crop_margin: config.crop_margin.max(0.0),
+        })
+    }
+}
+
+impl GlassesDetector for FaceAttribNetGlassesDetector {
+    fn assess(
+        &mut self,
+        frame: &Frame,
+        bbox: &BoundingBox,
+    ) -> Result<GlassesAssessment, VisionError> {
+        let nchw = preprocess_face_attrib_rgb(
+            frame,
+            bbox,
+            self.crop_margin,
+            self.input_width as usize,
+            self.input_height as usize,
+        )?;
+        let shape = [
+            1usize,
+            3,
+            self.input_height as usize,
+            self.input_width as usize,
+        ];
+        let input_tensor = Tensor::from_array((shape, nchw))?;
+
+        let outputs = self
+            .session
+            .run(ort::inputs![self.input_name.as_str() => input_tensor])?;
+
+        let (_out_shape, values) =
+            outputs[self.output_name.as_str()].try_extract_tensor::<f32>()?;
+        if values.len() < 5 {
+            return Err(VisionError::ModelIo(format!(
+                "face_attrib_net expected 5 attribute probabilities, got {}",
+                values.len()
+            )));
+        }
+
+        // Output order: [left_eye_open, right_eye_open, eyeglasses, mask, sunglasses].
+        let eyeglasses = sanitize_prob(values[2]);
+        let sunglasses = sanitize_prob(values[4]);
+        GlassesAssessment::from_attributes(eyeglasses, sunglasses)
+    }
+}
+
+#[inline]
+fn sanitize_prob(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Crops `bbox` from `frame` (clamped to bounds), letterbox-resizes preserving aspect ratio
+/// onto a zero-padded `dst_w x dst_h` RGB canvas, and returns `[1, 3, dst_h, dst_w]` NCHW float32
+/// scaled to `[0.0, 1.0]` matching Qualcomm `FaceAttribNet`'s `resize_pad` + `to_blob`.
+pub fn preprocess_face_attrib_rgb(
+    frame: &Frame,
+    bbox: &BoundingBox,
+    margin: f32,
+    dst_w: usize,
+    dst_h: usize,
+) -> Result<Vec<f32>, VisionError> {
+    if dst_w == 0 || dst_h == 0 {
+        return Err(VisionError::InvalidDimensions {
+            width: dst_w as u32,
+            height: dst_h as u32,
+        });
+    }
+
+    let fw = frame.width() as usize;
+    let fh = frame.height() as usize;
+
+    let mut x1 = bbox.x;
+    let mut y1 = bbox.y;
+    let mut x2 = bbox.x2();
+    let mut y2 = bbox.y2();
+    if margin > 0.0 {
+        let dw = (x2 - x1) * margin;
+        let dh = (y2 - y1) * margin;
+        x1 -= dw;
+        y1 -= dh;
+        x2 += dw;
+        y2 += dh;
+    }
+
+    let cx1 = (x1.round() as isize).clamp(0, fw as isize) as usize;
+    let cy1 = (y1.round() as isize).clamp(0, fh as isize) as usize;
+    let cx2 = (x2.round() as isize).clamp(0, fw as isize) as usize;
+    let cy2 = (y2.round() as isize).clamp(0, fh as isize) as usize;
+
+    if cx2 <= cx1 || cy2 <= cy1 {
+        return Err(VisionError::ModelIo(format!(
+            "face bbox {bbox:?} does not overlap {fw}x{fh} frame"
+        )));
+    }
+
+    let crop_w = cx2 - cx1;
+    let crop_h = cy2 - cy1;
+
+    let scale_h = dst_h as f32 / crop_h as f32;
+    let scale_w = dst_w as f32 / crop_w as f32;
+    let scale = scale_h.min(scale_w);
+
+    let (new_w, new_h) = if scale_h < scale_w {
+        (
+            ((crop_w as f32 * scale).floor() as usize).clamp(1, dst_w),
+            dst_h,
+        )
+    } else {
+        (
+            dst_w,
+            ((crop_h as f32 * scale).floor() as usize).clamp(1, dst_h),
+        )
+    };
+
+    let pad_left = (dst_w - new_w) / 2;
+    let pad_top = (dst_h - new_h) / 2;
+
+    let rgb = frame.as_rgb();
+    let plane = dst_w * dst_h;
+    let mut nchw = vec![0.0_f32; 3 * plane];
+
+    for dy in 0..new_h {
+        let src_y = ((dy as f32 + 0.5) * crop_h as f32 / new_h as f32 - 0.5)
+            .clamp(0.0, (crop_h - 1) as f32);
+        let y0 = src_y.floor() as usize;
+        let y1_idx = (y0 + 1).min(crop_h - 1);
+        let wy = src_y - y0 as f32;
+
+        let fy0 = cy1 + y0;
+        let fy1 = cy1 + y1_idx;
+        let out_row = (pad_top + dy) * dst_w;
+
+        for dx in 0..new_w {
+            let src_x = ((dx as f32 + 0.5) * crop_w as f32 / new_w as f32 - 0.5)
+                .clamp(0.0, (crop_w - 1) as f32);
+            let x0 = src_x.floor() as usize;
+            let x1_idx = (x0 + 1).min(crop_w - 1);
+            let wx = src_x - x0 as f32;
+
+            let fx0 = cx1 + x0;
+            let fx1 = cx1 + x1_idx;
+
+            let i00 = (fy0 * fw + fx0) * 3;
+            let i10 = (fy0 * fw + fx1) * 3;
+            let i01 = (fy1 * fw + fx0) * 3;
+            let i11 = (fy1 * fw + fx1) * 3;
+
+            let out_idx = out_row + pad_left + dx;
+            for c in 0..3 {
+                let top = rgb[i00 + c] as f32 * (1.0 - wx) + rgb[i10 + c] as f32 * wx;
+                let bot = rgb[i01 + c] as f32 * (1.0 - wx) + rgb[i11 + c] as f32 * wx;
+                let val = top * (1.0 - wy) + bot * wy;
+                nchw[c * plane + out_idx] = (val / 255.0).clamp(0.0, 1.0);
             }
         }
-
-        // 3. Per-face skin reference gradient & interior contrast spread.
-        let cheek_grad =
-            0.5 * (mean_abs_grad(&gy, 26..=42, 72..=84) + mean_abs_grad(&gy, 70..=86, 72..=84));
-        let face_std = region_std(&gray, 24..=88, 32..=96);
-        let denom = (cheek_grad + 0.14 * face_std).max(self.config.min_ref_gradient);
-
-        // 4. Feature A: Nose-bridge coherent horizontal edge (x in [50..=62], y in [45..=56]).
-        //    Bare nose bridges have smooth vertical profiles; eyeglass bridges introduce a
-        //    coherent horizontal band across all columns.
-        let bridge_peak = peak_coherent_horizontal(&gy, 50..=62, 45..=56);
-        let bridge_norm = bridge_peak / denom;
-        let bridge_score =
-            linear_ramp(bridge_norm, self.config.bridge_low, self.config.bridge_high);
-
-        // 5. Feature B: Bilateral under-eye lower frame rim (y in [59..=69]).
-        //    Each side is evaluated in 3 narrow horizontal segments to follow curved rims.
-        let left_rim = segmented_horizontal_arc(&gy, &[(28, 34), (35, 41), (42, 48)], 59..=69);
-        let right_rim = segmented_horizontal_arc(&gy, &[(64, 70), (71, 77), (78, 84)], 59..=69);
-        let bilateral_rim = 0.65 * left_rim.min(right_rim) + 0.35 * 0.5 * (left_rim + right_rim);
-        let rim_norm = bilateral_rim / denom;
-        let rim_score = linear_ramp(rim_norm, self.config.rim_low, self.config.rim_high);
-
-        // 6. Feature C: Bilateral outer temple / vertical side rim (y in [44..=58]).
-        let left_temple = peak_coherent_vertical(&gx, 18..=28, 44..=58);
-        let right_temple = peak_coherent_vertical(&gx, 84..=94, 44..=58);
-        let bilateral_temple =
-            0.65 * left_temple.min(right_temple) + 0.35 * 0.5 * (left_temple + right_temple);
-        let temple_norm = bilateral_temple / denom;
-        let temple_score =
-            linear_ramp(temple_norm, self.config.temple_low, self.config.temple_high);
-
-        // 7. Combine weighted structural scores with a multi-zone confirmation bonus.
-        //    - Full-rim glasses activate all 3 zones strongly.
-        //    - Half-rim / rimless glasses activate bridge + outer temple hinges.
-        //    - Bare faces stay near 0 on bridge and bilateral under-eye rims.
-        let active_zones = [bridge_score, rim_score, temple_score]
-            .into_iter()
-            .filter(|&s| s >= 0.35)
-            .count();
-        let multi_zone_bonus = match active_zones {
-            3 => 0.14,
-            2 => 0.07,
-            _ => -0.06,
-        };
-        let combined =
-            (0.44 * bridge_score + 0.34 * rim_score + 0.22 * temple_score + multi_zone_bonus)
-                .clamp(0.0, 1.0);
-
-        // Smooth sigmoid centered at 0.42 so clear glasses map ~0.65..0.98 and bare faces ~0.05..0.30.
-        let probability = sigmoid(6.5 * (combined - 0.42)).clamp(0.0, 1.0);
-
-        GlassesAssessment::new(probability, bridge_score, rim_score, temple_score)
     }
-}
 
-fn mean_abs_grad(
-    grad: &[f32; W * H],
-    xs: std::ops::RangeInclusive<usize>,
-    ys: std::ops::RangeInclusive<usize>,
-) -> f32 {
-    let mut sum = 0.0_f32;
-    let mut count = 0usize;
-    for y in ys {
-        for x in xs.clone() {
-            sum += grad[y * W + x].abs();
-            count += 1;
-        }
-    }
-    if count == 0 { 0.0 } else { sum / count as f32 }
-}
-
-fn region_std(
-    gray: &[f32; W * H],
-    xs: std::ops::RangeInclusive<usize>,
-    ys: std::ops::RangeInclusive<usize>,
-) -> f32 {
-    let mut sum = 0.0_f32;
-    let mut count = 0usize;
-    for y in ys.clone() {
-        for x in xs.clone() {
-            sum += gray[y * W + x];
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return 0.0;
-    }
-    let mean = sum / count as f32;
-    let mut var = 0.0_f32;
-    for y in ys {
-        for x in xs.clone() {
-            let d = gray[y * W + x] - mean;
-            var += d * d;
-        }
-    }
-    (var / count as f32).sqrt()
-}
-
-/// Peak row-wise coherent horizontal edge `|mean_x(Gy(x, y))|` across `xs` and `ys`.
-fn peak_coherent_horizontal(
-    gy: &[f32; W * H],
-    xs: std::ops::RangeInclusive<usize>,
-    ys: std::ops::RangeInclusive<usize>,
-) -> f32 {
-    let width = (*xs.end() - *xs.start() + 1) as f32;
-    let mut best = 0.0_f32;
-    for y in ys {
-        let mut signed_sum = 0.0_f32;
-        for x in xs.clone() {
-            signed_sum += gy[y * W + x];
-        }
-        let coh = (signed_sum / width).abs();
-        if coh > best {
-            best = coh;
-        }
-    }
-    best
-}
-
-/// Average of per-segment horizontal edge peaks so curved lower eyeglass rims score cleanly.
-fn segmented_horizontal_arc(
-    gy: &[f32; W * H],
-    segments: &[(usize, usize)],
-    ys: std::ops::RangeInclusive<usize>,
-) -> f32 {
-    if segments.is_empty() {
-        return 0.0;
-    }
-    let mut total = 0.0_f32;
-    for &(x0, x1) in segments {
-        total += peak_coherent_horizontal(gy, x0..=x1, ys.clone());
-    }
-    total / segments.len() as f32
-}
-
-/// Peak column-wise coherent vertical edge `|mean_y(Gx(x, y))|` across `xs` and `ys`.
-fn peak_coherent_vertical(
-    gx: &[f32; W * H],
-    xs: std::ops::RangeInclusive<usize>,
-    ys: std::ops::RangeInclusive<usize>,
-) -> f32 {
-    let height = (*ys.end() - *ys.start() + 1) as f32;
-    let mut best = 0.0_f32;
-    for x in xs {
-        let mut signed_sum = 0.0_f32;
-        for y in ys.clone() {
-            signed_sum += gx[y * W + x];
-        }
-        let coh = (signed_sum / height).abs();
-        if coh > best {
-            best = coh;
-        }
-    }
-    best
-}
-
-#[inline]
-fn linear_ramp(val: f32, low: f32, high: f32) -> f32 {
-    if high <= low {
-        return 0.0;
-    }
-    ((val - low) / (high - low)).clamp(0.0, 1.0)
-}
-
-#[inline]
-fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+    Ok(nchw)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn synthetic_bare_face() -> Frame {
-        let mut rgb = vec![0u8; W * H * 3];
-        for y in 0..H {
-            for x in 0..W {
-                // Smooth shaded face oval + eyebrows (y=39) + eyes (38,52) & (74,52)
-                let dx = (x as f32 - 56.0) / 42.0;
-                let dy = (y as f32 - 58.0) / 50.0;
-                let skin = (185.0 - 22.0 * (dx * dx + dy * dy)).clamp(110.0, 195.0);
-                let mut v = skin;
-
-                // Subtle vertical nose shading
-                let nose_dx = (x as f32 - 56.0).abs();
-                if (44..=74).contains(&y) && nose_dx < 6.0 {
-                    v += (6.0 - nose_dx) * 1.5;
-                }
-
-                // Eyebrows at y=38..41 (must NOT trigger glasses detector)
-                if (38..=41).contains(&y) && ((27..=47).contains(&x) || (65..=85).contains(&x)) {
-                    v = 55.0;
-                }
-
-                // Dark pupils/irises centered at (38,52) and (74,52)
-                let d_l = ((x as f32 - 38.3).powi(2) + (y as f32 - 51.7).powi(2)).sqrt();
-                let d_r = ((x as f32 - 73.5).powi(2) + (y as f32 - 51.5).powi(2)).sqrt();
-                if d_l < 4.5 || d_r < 4.5 {
-                    v = 45.0;
-                }
-
-                let idx = (y * W + x) * 3;
-                let b = v.clamp(0.0, 255.0) as u8;
-                rgb[idx] = b;
-                rgb[idx + 1] = b;
-                rgb[idx + 2] = b;
+    #[test]
+    fn preprocess_letterboxes_rectangular_crop_into_128x128_rgb_0_to_1() {
+        let mut rgb = vec![0u8; 200 * 200 * 3];
+        // Fill crop region [50..100, 20..120] (50x100 portrait) with distinct RGB (255, 128, 0)
+        for y in 20..120 {
+            for x in 50..100 {
+                let idx = (y * 200 + x) * 3;
+                rgb[idx] = 255;
+                rgb[idx + 1] = 128;
+                rgb[idx + 2] = 0;
             }
         }
-        Frame::from_rgb(ARCFACE_IMAGE_SIZE, ARCFACE_IMAGE_SIZE, rgb).unwrap()
-    }
+        let frame = Frame::from_rgb(200, 200, rgb).unwrap();
+        let bbox = BoundingBox::new(50.0, 20.0, 50.0, 100.0);
+        let nchw = preprocess_face_attrib_rgb(&frame, &bbox, 0.0, 128, 128).unwrap();
+        assert_eq!(nchw.len(), 3 * 128 * 128);
 
-    fn draw_glasses(frame: &Frame, rim_intensity: u8, full_rim: bool) -> Frame {
-        let mut rgb = frame.as_rgb().to_vec();
-        let mut paint = |x: usize, y: usize| {
-            let idx = (y * W + x) * 3;
-            rgb[idx] = rim_intensity;
-            rgb[idx + 1] = rim_intensity;
-            rgb[idx + 2] = rim_intensity;
-        };
+        let plane = 128 * 128;
+        // Center pixel (64, 64) lies inside the portrait face crop (x in [32..96])
+        let center = 64 * 128 + 64;
+        assert!((nchw[center] - 1.0).abs() < 1e-4);
+        assert!((nchw[plane + center] - (128.0 / 255.0)).abs() < 1e-3);
+        assert!(nchw[2 * plane + center].abs() < 1e-4);
 
-        // Nose bridge bar across x=[49..=63], y=49..=50
-        for y in 49..=50 {
-            for x in 49..=63 {
-                paint(x, y);
-            }
-        }
-        // Outer vertical rims at x=23..=24 and x=88..=89, y=45..=61
-        for y in 45..=61 {
-            for x in [23, 24, 88, 89] {
-                paint(x, y);
-            }
-        }
-        if full_rim {
-            // Lower rims under both eyes at y=62..=63
-            for y in 62..=63 {
-                for x in 24..=50 {
-                    paint(x, y);
-                }
-                for x in 62..=88 {
-                    paint(x, y);
-                }
-            }
-        }
-
-        Frame::from_rgb(ARCFACE_IMAGE_SIZE, ARCFACE_IMAGE_SIZE, rgb).unwrap()
+        // Left letterbox padding pixel (4, 64) must be zero-padded
+        let pad_px = 64 * 128 + 4;
+        assert_eq!(nchw[pad_px], 0.0);
+        assert_eq!(nchw[plane + pad_px], 0.0);
+        assert_eq!(nchw[2 * plane + pad_px], 0.0);
     }
 
     #[test]
-    fn distinguishes_bare_face_from_full_and_half_rim_glasses() {
-        let mut det = AlignedGlassesDetector::default();
-        let bare = synthetic_bare_face();
-        let full_glasses = draw_glasses(&bare, 30, true);
-        let thin_half_rim = draw_glasses(&bare, 75, false);
-
-        let bare_res = det.assess_aligned(&bare).unwrap();
-        let full_res = det.assess_aligned(&full_glasses).unwrap();
-        let half_res = det.assess_aligned(&thin_half_rim).unwrap();
-
-        assert!(
-            !bare_res.is_wearing_glasses(DEFAULT_GLASSES_DETECT_THRESHOLD),
-            "bare face with eyebrows should not trigger glasses: {bare_res:?}"
-        );
-        assert!(
-            full_res.is_wearing_glasses(DEFAULT_GLASSES_DETECT_THRESHOLD),
-            "full-rim glasses should be detected: {full_res:?}"
-        );
-        assert!(
-            half_res.is_wearing_glasses(DEFAULT_GLASSES_DETECT_THRESHOLD),
-            "half-rim glasses should be detected: {half_res:?}"
-        );
-        assert!(full_res.probability() > bare_res.probability() + 0.35);
-    }
-
-    #[test]
-    fn rejects_non_112_input() {
-        let mut det = AlignedGlassesDetector::default();
-        let wrong = Frame::from_rgb(64, 64, vec![128u8; 64 * 64 * 3]).unwrap();
-        assert!(det.assess_aligned(&wrong).is_err());
+    fn real_face_attrib_net_onnx_runs_inference_when_present() {
+        let model_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models/face_attrib_net.onnx");
+        if !model_path.exists() {
+            return;
+        }
+        let mut det =
+            FaceAttribNetGlassesDetector::from_file(&model_path, FaceAttribConfig::default())
+                .expect("face_attrib_net.onnx should load cleanly");
+        let frame = Frame::from_rgb(640, 480, vec![140u8; 640 * 480 * 3]).unwrap();
+        let bbox = BoundingBox::new(220.0, 120.0, 200.0, 240.0);
+        let assessment = det.assess(&frame, &bbox).expect("inference should succeed");
+        assert!((0.0..=1.0).contains(&assessment.probability()));
+        assert!((0.0..=1.0).contains(&assessment.eyeglasses_probability()));
+        assert!((0.0..=1.0).contains(&assessment.sunglasses_probability()));
     }
 }

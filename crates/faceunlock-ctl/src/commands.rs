@@ -27,9 +27,10 @@ use faceunlock_core::{
 use faceunlock_vision::{
     AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, CameraConfig, EnrollmentConfig,
     EnrollmentMode, EnrollmentSession, EnrollmentStep, EyeBlinkConfig, EyeStateConfig,
-    FaceMeshConfig, FaceMeshDetector, FrameAuthOutcome, FrameSource, InferenceConfig,
-    LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder,
-    MrlEyeStateClassifier, V4lCamera, YuNetConfig, YuNetDetector,
+    FaceAttribConfig, FaceAttribNetGlassesDetector, FaceMeshConfig, FaceMeshDetector,
+    FrameAuthOutcome, FrameSource, InferenceConfig, LivenessPolicy, MiniFasNetEnsemble,
+    MobileFaceNetConfig, MobileFaceNetEmbedder, MrlEyeStateClassifier, V4lCamera, YuNetConfig,
+    YuNetDetector,
 };
 
 pub struct RuntimePaths<'a> {
@@ -114,9 +115,18 @@ fn capture_enrollment(
         paths.models_dir.join("mobilefacenet.onnx"),
         MobileFaceNetConfig::default(),
     )?;
+    let glasses_path = paths.models_dir.join("face_attrib_net.onnx");
+    let glasses = if mode == EnrollmentMode::AutoDetect && glasses_path.exists() {
+        Some(FaceAttribNetGlassesDetector::from_file(
+            glasses_path,
+            FaceAttribConfig::default(),
+        )?)
+    } else {
+        None
+    };
 
     let mode_label = match mode {
-        EnrollmentMode::AutoDetect => "auto-detect glasses",
+        EnrollmentMode::AutoDetect => "auto-detect glasses (FaceAttribNet)",
         EnrollmentMode::Single(Appearance::Standard) => "WITHOUT glasses (standard)",
         EnrollmentMode::Single(Appearance::WithGlasses) => "WITH glasses",
     };
@@ -130,8 +140,9 @@ fn capture_enrollment(
         blink: EyeBlinkConfig::default(),
         ..EnrollmentConfig::default()
     };
-    let mut session =
-        EnrollmentSession::new(detector, liveness, landmarks, eye_state, embedder, config);
+    let mut session = EnrollmentSession::new(
+        detector, liveness, landmarks, eye_state, embedder, glasses, config,
+    );
 
     let deadline = Instant::now() + Duration::from_secs(opts.timeout_secs.max(5));
     let mut framing_announced = false;

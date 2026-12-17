@@ -87,7 +87,7 @@ install -Dm755 "${RELEASE_DIR}/libpam_faceunlock.so" "${PAM_DIR}/pam_faceunlock.
 # Install ONNX models to /usr/share/faceunlock/models/.
 install -dm755 /usr/share/faceunlock/models
 missing_models=0
-for model in yunet.onnx minifasnet_v2.onnx minifasnet_v1se.onnx mobilefacenet.onnx facemesh.onnx eye_state.onnx; do
+for model in yunet.onnx minifasnet_v2.onnx minifasnet_v1se.onnx mobilefacenet.onnx facemesh.onnx eye_state.onnx face_attrib_net.onnx; do
     if [[ -f "${ROOT_DIR}/models/${model}" ]]; then
         install -Dm644 "${ROOT_DIR}/models/${model}" "/usr/share/faceunlock/models/${model}"
     else

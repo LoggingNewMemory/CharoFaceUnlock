@@ -212,31 +212,21 @@ pub trait EyeStateClassifier {
     ) -> Result<EyeOpenProbabilities, VisionError>;
 }
 
-/// Validated eyeglasses presence assessment computed on an aligned `112x112` face.
+/// Validated eyeglasses/sunglasses presence assessment in `[0.0, 1.0]`.
 ///
-/// Invariant: `probability` and component scores are finite values in `[0.0, 1.0]`.
+/// Invariant: `probability`, `eyeglasses`, and `sunglasses` are finite values in `[0.0, 1.0]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlassesAssessment {
     probability: f32,
-    bridge_score: f32,
-    rim_score: f32,
-    temple_score: f32,
+    eyeglasses: f32,
+    sunglasses: f32,
 }
 
 impl GlassesAssessment {
-    /// Constructs a validated [`GlassesAssessment`].
-    pub fn new(
-        probability: f32,
-        bridge_score: f32,
-        rim_score: f32,
-        temple_score: f32,
-    ) -> Result<Self, VisionError> {
-        for (name, val) in [
-            ("probability", probability),
-            ("bridge_score", bridge_score),
-            ("rim_score", rim_score),
-            ("temple_score", temple_score),
-        ] {
+    /// Constructs a validated [`GlassesAssessment`] from independent `eyeglasses` and `sunglasses`
+    /// binary head probabilities (overall probability = `eyeglasses.max(sunglasses)`).
+    pub fn from_attributes(eyeglasses: f32, sunglasses: f32) -> Result<Self, VisionError> {
+        for (name, val) in [("eyeglasses", eyeglasses), ("sunglasses", sunglasses)] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 return Err(VisionError::ModelIo(format!(
                     "invalid glasses assessment value for {name}: {val}"
@@ -244,40 +234,33 @@ impl GlassesAssessment {
             }
         }
         Ok(Self {
-            probability,
-            bridge_score,
-            rim_score,
-            temple_score,
+            probability: eyeglasses.max(sunglasses),
+            eyeglasses,
+            sunglasses,
         })
     }
 
-    /// Convenience constructor for tests or external classifiers producing only a probability.
+    /// Convenience constructor for tests or single-head classifiers producing one probability.
     pub fn from_probability(probability: f32) -> Result<Self, VisionError> {
-        Self::new(probability, probability, probability, probability)
+        Self::from_attributes(probability, 0.0)
     }
 
-    /// Overall eyeglasses presence probability in `[0.0, 1.0]`.
+    /// Overall eyewear presence probability `max(eyeglasses, sunglasses)` in `[0.0, 1.0]`.
     #[inline]
     pub fn probability(&self) -> f32 {
         self.probability
     }
 
-    /// Normalized horizontal nose-bridge edge strength in `[0.0, 1.0]`.
+    /// Clear/prescription eyeglasses head probability in `[0.0, 1.0]`.
     #[inline]
-    pub fn bridge_score(&self) -> f32 {
-        self.bridge_score
+    pub fn eyeglasses_probability(&self) -> f32 {
+        self.eyeglasses
     }
 
-    /// Normalized bilateral under-eye lower rim strength in `[0.0, 1.0]`.
+    /// Sunglasses head probability in `[0.0, 1.0]`.
     #[inline]
-    pub fn rim_score(&self) -> f32 {
-        self.rim_score
-    }
-
-    /// Normalized bilateral outer-temple rim strength in `[0.0, 1.0]`.
-    #[inline]
-    pub fn temple_score(&self) -> f32 {
-        self.temple_score
+    pub fn sunglasses_probability(&self) -> f32 {
+        self.sunglasses
     }
 
     /// Returns `true` when `probability >= threshold`.
@@ -287,10 +270,14 @@ impl GlassesAssessment {
     }
 }
 
-/// Abstraction over an eyeglasses detector operating on an aligned `112x112` ArcFace face canvas.
+/// Abstraction over a facial eyewear classifier operating on a detected face crop.
 pub trait GlassesDetector {
-    /// Estimates eyeglasses presence on an aligned `112x112` RGB face buffer.
-    fn assess_aligned(&mut self, aligned_face: &Frame) -> Result<GlassesAssessment, VisionError>;
+    /// Estimates eyeglasses/sunglasses presence for the face inside `bbox` in `frame`.
+    fn assess(
+        &mut self,
+        frame: &Frame,
+        bbox: &BoundingBox,
+    ) -> Result<GlassesAssessment, VisionError>;
 }
 
 #[cfg(test)]
