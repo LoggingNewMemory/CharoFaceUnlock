@@ -45,10 +45,11 @@ pub enum CameraMode {
     Enroll(EnrollmentMode),
 }
 
-/// Live enrollment state rendered inside the circular enrollment camera view.
+/// Live enrollment state rendered inside the morphing enrollment camera view.
 #[derive(Debug, Clone)]
 pub struct EnrollmentHud {
     pub mode: EnrollmentMode,
+    pub face_locked: bool,
     pub awaiting_glasses_removal: bool,
     pub glasses_clear_frames: usize,
     pub glasses_clear_required: usize,
@@ -58,6 +59,8 @@ pub struct EnrollmentHud {
     pub pose_counts: [usize; 5],
     pub frames_per_pose: usize,
     pub blink_stage: bool,
+    /// Normalized `[0.0, 1.0]` mirrored aperture coordinates of live facial mesh tracking dots.
+    pub mesh_dots: Vec<(f32, f32)>,
     pub completed: Option<Vec<EnrolledEmbedding>>,
 }
 
@@ -65,15 +68,17 @@ impl EnrollmentHud {
     fn new(mode: EnrollmentMode, frames_per_pose: usize) -> Self {
         Self {
             mode,
+            face_locked: false,
             awaiting_glasses_removal: false,
             glasses_clear_frames: 0,
             glasses_clear_required: 5,
-            stage_label: "Position Your Face".to_string(),
-            guidance: "Center your face inside the circle...".to_string(),
+            stage_label: "Set Up Face".to_string(),
+            guidance: "Keep your face within the frame".to_string(),
             active_pose: None,
             pose_counts: [0; 5],
             frames_per_pose,
             blink_stage: false,
+            mesh_dots: Vec::new(),
             completed: None,
         }
     }
@@ -429,59 +434,71 @@ impl CameraPreviewController {
                         {
                             match step {
                                 EnrollmentStep::LowLight { .. } => {
+                                    hud.face_locked = false;
                                     hud.stage_label = "More Light Needed".to_string();
                                     hud.guidance =
                                         "Lighting is too dim — brighten your room or screen."
                                             .to_string();
                                 }
                                 EnrollmentStep::NoFace => {
+                                    if !hud.awaiting_glasses_removal {
+                                        hud.face_locked = false;
+                                    }
                                     hud.guidance = if hud.awaiting_glasses_removal {
                                         "Take off your glasses and look back at the camera."
                                             .to_string()
                                     } else {
-                                        "Look straight at the camera.".to_string()
+                                        "Keep your face within the frame".to_string()
                                     };
                                 }
                                 EnrollmentStep::MultipleFaces { .. } => {
+                                    hud.face_locked = false;
                                     hud.guidance =
                                         "Only one person should be in front of the camera."
                                             .to_string();
                                 }
                                 EnrollmentStep::FaceTooSmall { .. } => {
+                                    hud.face_locked = false;
                                     hud.guidance =
                                         "Move a little closer to the camera.".to_string();
                                 }
                                 EnrollmentStep::FaceNotCentered { .. } => {
-                                    hud.guidance =
-                                        "Center your face inside the circle.".to_string();
+                                    hud.face_locked = false;
+                                    hud.guidance = "Keep your face within the frame".to_string();
                                 }
                                 EnrollmentStep::SpoofRejected { .. } => {
+                                    hud.face_locked = true;
                                     hud.stage_label = "Hold Still".to_string();
                                     hud.guidance =
                                         "Hold still in even lighting and avoid strong reflections."
                                             .to_string();
                                 }
                                 EnrollmentStep::MaskDetected { .. } => {
+                                    hud.face_locked = false;
                                     hud.stage_label = "Remove Face Mask".to_string();
                                     hud.guidance =
                                         "Please remove your face mask to continue.".to_string();
                                 }
                                 EnrollmentStep::SunglassesDetected { .. } => {
+                                    hud.face_locked = false;
                                     hud.stage_label = "Remove Sunglasses".to_string();
                                     hud.guidance =
                                         "Please remove sunglasses (clear glasses are fine)."
                                             .to_string();
                                 }
                                 EnrollmentStep::FramingProgress { .. } => {
+                                    hud.face_locked = true;
                                     hud.stage_label = "Position Your Face".to_string();
                                     hud.guidance = "Hold steady...".to_string();
                                 }
                                 EnrollmentStep::BlinkProgress { .. } => {
+                                    hud.face_locked = true;
                                     hud.blink_stage = true;
                                     hud.stage_label = "Blink Once".to_string();
                                     hud.guidance = "Blink naturally once to continue.".to_string();
                                 }
                                 EnrollmentStep::BlinkVerified { .. } => {
+                                    hud.face_locked = true;
                                     hud.blink_stage = false;
                                     hud.stage_label = "Scan Your Face".to_string();
                                     hud.guidance =
@@ -495,6 +512,7 @@ impl CameraPreviewController {
                                     pose_index,
                                     ..
                                 } => {
+                                    hud.face_locked = true;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
                                     hud.stage_label = pose_stage_label(appearance, two_step);
@@ -512,6 +530,7 @@ impl CameraPreviewController {
                                     pose_index,
                                     ..
                                 } => {
+                                    hud.face_locked = true;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
                                     hud.stage_label = pose_stage_label(appearance, two_step);
@@ -526,6 +545,7 @@ impl CameraPreviewController {
                                     required,
                                     ..
                                 } => {
+                                    hud.face_locked = true;
                                     hud.awaiting_glasses_removal = true;
                                     hud.blink_stage = true;
                                     hud.active_pose = None;
@@ -540,6 +560,7 @@ impl CameraPreviewController {
                                     };
                                 }
                                 EnrollmentStep::DifferentPersonDuringTransition { .. } => {
+                                    hud.face_locked = true;
                                     hud.awaiting_glasses_removal = true;
                                     hud.blink_stage = true;
                                     hud.glasses_clear_frames = 0;
@@ -549,6 +570,7 @@ impl CameraPreviewController {
                                             .to_string();
                                 }
                                 EnrollmentStep::GlassesRemovalVerified => {
+                                    hud.face_locked = true;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
                                     hud.pose_counts = [0; 5];
@@ -557,6 +579,7 @@ impl CameraPreviewController {
                                     hud.guidance = "Continuing scan without glasses...".to_string();
                                 }
                                 EnrollmentStep::Completed { entries } => {
+                                    hud.face_locked = true;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
                                     hud.stage_label = "Setup Complete".to_string();
@@ -576,7 +599,25 @@ impl CameraPreviewController {
 
                 let (crop_cx, crop_cy, crop_side) =
                     face_viewport.update(width, height, session.last_face_bbox());
-                let color_img = mirrored_circular_aperture(
+
+                // Map live facial mesh points into mirrored `[0.0, 1.0]` aperture coordinates.
+                if let Ok(mut guard) = hud_arc.lock()
+                    && let Some(hud) = guard.as_mut()
+                {
+                    let x0 = crop_cx - crop_side * 0.5;
+                    let y0 = crop_cy - crop_side * 0.5;
+                    let inv_side = 1.0 / crop_side.max(1.0);
+                    hud.mesh_dots.clear();
+                    for pt in session.last_mesh_dots() {
+                        let nx = 1.0 - (pt.x - x0) * inv_side;
+                        let ny = (pt.y - y0) * inv_side;
+                        if (0.06..=0.94).contains(&nx) && (0.06..=0.94).contains(&ny) {
+                            hud.mesh_dots.push((nx, ny));
+                        }
+                    }
+                }
+
+                let color_img = mirrored_square_aperture(
                     frame.as_rgb(),
                     width,
                     height,
@@ -703,16 +744,17 @@ impl SmoothFaceViewport {
     }
 }
 
-/// Builds a horizontally mirrored, bilinearly sampled, anti-aliased circular RGBA portrait
-/// (`diameter x diameter`) cropped around `(crop_cx, crop_cy)` with width `crop_side`.
-fn mirrored_circular_aperture(
+/// Builds a horizontally mirrored, bilinearly sampled square RGB portrait (`size x size`)
+/// cropped around `(crop_cx, crop_cy)` with width `crop_side` so the UI can smoothly morph
+/// its corner radius from a rounded square into a circle at 60 FPS.
+fn mirrored_square_aperture(
     rgb: &[u8],
     src_w: u32,
     src_h: u32,
     crop_cx: f32,
     crop_cy: f32,
     crop_side: f32,
-    diameter: usize,
+    size: usize,
 ) -> egui::ColorImage {
     let fw = src_w as usize;
     let fh = src_h as usize;
@@ -721,27 +763,18 @@ fn mirrored_circular_aperture(
 
     let x0 = crop_cx - crop_side * 0.5;
     let y0 = crop_cy - crop_side * 0.5;
-    let scale = crop_side / diameter as f32;
-    let half = diameter as f32 * 0.5;
-    let radius = half - 1.0;
+    let scale = crop_side / size as f32;
 
-    let mut rgba = vec![0u8; diameter * diameter * 4];
-    for dy in 0..diameter {
-        let fy = (dy as f32 + 0.5) - half;
+    let mut out = vec![0u8; size * size * 3];
+    for dy in 0..size {
         let src_y = (y0 + (dy as f32 + 0.5) * scale - 0.5).clamp(0.0, max_y);
         let sy0 = src_y.floor() as usize;
         let sy1 = (sy0 + 1).min(fh - 1);
         let wy = src_y - sy0 as f32;
 
-        for dx in 0..diameter {
-            let fx = (dx as f32 + 0.5) - half;
-            let dist = fx.hypot(fy);
-            let alpha = ((radius - dist) / 1.5).clamp(0.0, 1.0);
-            if alpha <= 0.0 {
-                continue;
-            }
+        for dx in 0..size {
             // Mirror horizontally so left/right head turns feel like a natural mirror.
-            let mirrored_x = (diameter - 1 - dx) as f32 + 0.5;
+            let mirrored_x = (size - 1 - dx) as f32 + 0.5;
             let src_x = (x0 + mirrored_x * scale - 0.5).clamp(0.0, max_x);
             let sx0 = src_x.floor() as usize;
             let sx1 = (sx0 + 1).min(fw - 1);
@@ -752,17 +785,16 @@ fn mirrored_circular_aperture(
             let i01 = (sy1 * fw + sx0) * 3;
             let i11 = (sy1 * fw + sx1) * 3;
 
-            let dst_idx = (dy * diameter + dx) * 4;
+            let dst_idx = (dy * size + dx) * 3;
             for c in 0..3 {
                 let top = rgb[i00 + c] as f32 * (1.0 - wx) + rgb[i10 + c] as f32 * wx;
                 let bot = rgb[i01 + c] as f32 * (1.0 - wx) + rgb[i11 + c] as f32 * wx;
-                rgba[dst_idx + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+                out[dst_idx + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
             }
-            rgba[dst_idx + 3] = (alpha * 255.0).round() as u8;
         }
     }
 
-    egui::ColorImage::from_rgba_unmultiplied([diameter, diameter], &rgba)
+    egui::ColorImage::from_rgb([size, size], &out)
 }
 
 /// Scans `/dev/video*` for existing V4L2 video nodes sorted by index.

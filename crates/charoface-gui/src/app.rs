@@ -48,6 +48,45 @@ use crate::theme::{
 };
 use crate::views::render_active_page;
 
+/// Smooth UI animation state for the square-to-circle enrollment frame & progress ring.
+#[derive(Debug, Default, Clone)]
+pub struct EnrollAnimState {
+    pub morph_t: f32,
+    pub display_progress: f32,
+    pub last_tick: Option<Instant>,
+}
+
+impl EnrollAnimState {
+    pub fn reset(&mut self) {
+        self.morph_t = 0.0;
+        self.display_progress = 0.0;
+        self.last_tick = None;
+    }
+
+    pub fn step(&mut self, face_locked: bool, target_progress: f32) {
+        let now = Instant::now();
+        let dt = self
+            .last_tick
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32().min(0.1))
+            .unwrap_or(0.016);
+        self.last_tick = Some(now);
+
+        let target_morph = if face_locked { 1.0 } else { 0.0 };
+        let morph_alpha = 1.0 - (-8.5 * dt).exp();
+        self.morph_t = (self.morph_t + (target_morph - self.morph_t) * morph_alpha).clamp(0.0, 1.0);
+
+        let tp = target_progress.clamp(0.0, 1.0);
+        if tp + 0.25 < self.display_progress {
+            // Clean reset when transitioning from with-glasses pass to without-glasses pass
+            self.display_progress = tp;
+        } else {
+            let prog_alpha = 1.0 - (-7.5 * dt).exp();
+            self.display_progress =
+                (self.display_progress + (tp - self.display_progress) * prog_alpha).clamp(0.0, 1.0);
+        }
+    }
+}
+
 /// Active left-rail navigation section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
@@ -67,6 +106,7 @@ pub enum AppCommand {
     SelectCameraDevice(PathBuf),
     StartEnrollment(EnrollmentMode),
     CancelEnrollment,
+    DismissEnrollmentDone,
     RemoveProfile { glasses_only: bool },
     ApplyPamConfig,
     DiscardPamEdits,
@@ -87,6 +127,9 @@ pub struct CharoGuiApp {
     pub confirm_delete_profile: bool,
     pub status_banner: Option<StatusBanner>,
     pending_banner_page: NavPage,
+    pending_enrollment_commit: bool,
+    pub enrollment_done_at: Option<Instant>,
+    pub enroll_anim: EnrollAnimState,
     pub available_cameras: Vec<PathBuf>,
     pub camera: CameraPreviewController,
     paused_for_lock: Arc<AtomicBool>,
@@ -134,6 +177,9 @@ impl CharoGuiApp {
             confirm_delete_profile: false,
             status_banner: None,
             pending_banner_page: NavPage::Overview,
+            pending_enrollment_commit: false,
+            enrollment_done_at: None,
+            enroll_anim: EnrollAnimState::default(),
             available_cameras,
             camera,
             paused_for_lock,
@@ -240,18 +286,24 @@ impl CharoGuiApp {
                 }
                 AppCommand::StartEnrollment(mode) => {
                     self.confirm_delete_profile = false;
+                    self.enrollment_done_at = None;
+                    self.enroll_anim.reset();
                     self.active_page = NavPage::FaceProfiles;
                     self.status_banner = None;
                     self.camera.start_enrollment(ctx.clone(), mode);
                 }
                 AppCommand::CancelEnrollment => {
                     self.stop_camera_and_clear();
+                    self.enroll_anim.reset();
                     self.set_status_banner(
                         NavPage::FaceProfiles,
                         PillTone::Neutral,
                         "Face setup cancelled.",
                         true,
                     );
+                }
+                AppCommand::DismissEnrollmentDone => {
+                    self.enrollment_done_at = None;
                 }
                 AppCommand::RemoveProfile { glasses_only } => {
                     self.confirm_delete_profile = false;
@@ -424,10 +476,17 @@ impl CharoGuiApp {
                 ActionResult::CommandFeedback(res) => {
                     self.busy_action = false;
                     let page = self.pending_banner_page;
+                    let was_enroll = self.pending_enrollment_commit;
+                    self.pending_enrollment_commit = false;
                     match res {
                         Ok(msg) => {
                             self.pam_dirty = false;
-                            self.set_status_banner(page, PillTone::Emerald, msg, true);
+                            if was_enroll {
+                                self.status_banner = None;
+                                self.enrollment_done_at = Some(Instant::now());
+                            } else {
+                                self.set_status_banner(page, PillTone::Emerald, msg, true);
+                            }
                         }
                         Err(err) => {
                             self.set_status_banner(page, PillTone::Error, err, true);
@@ -445,6 +504,7 @@ impl CharoGuiApp {
             self.preview_texture = None;
             self.busy_action = true;
             self.pending_banner_page = NavPage::FaceProfiles;
+            self.pending_enrollment_commit = true;
             self.set_status_banner(
                 NavPage::FaceProfiles,
                 PillTone::Gold,
@@ -532,6 +592,9 @@ impl CharoGuiApp {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 for (page, label) in items {
                     if nav_item(ui, label, self.active_page == page).clicked() {
+                        if page != NavPage::FaceProfiles {
+                            self.enrollment_done_at = None;
+                        }
                         self.active_page = page;
                     }
                 }

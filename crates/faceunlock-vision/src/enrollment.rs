@@ -17,8 +17,15 @@
 use std::time::{Duration, Instant};
 
 use faceunlock_core::{
-    Appearance, BoundingBox, Embedding, EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget,
+    Appearance, BoundingBox, Embedding, EnrolledEmbedding, FaceDetection, FaceMesh468, HeadPose,
+    Point2D, PoseTarget,
 };
+
+/// 36 evenly distributed MediaPipe FaceMesh indices for subtle facial-tracking dots in the UI.
+const MESH_OVERLAY_INDICES: [usize; 36] = [
+    10, 67, 109, 297, 338, 70, 105, 107, 336, 334, 300, 33, 159, 133, 362, 386, 263, 168, 6, 1, 98,
+    327, 234, 93, 132, 58, 172, 150, 152, 379, 397, 288, 361, 454, 61, 291,
+];
 
 use crate::blink::{EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier};
 use crate::error::VisionError;
@@ -234,6 +241,7 @@ pub struct EnrollmentSession<D, L, M, C, E, G> {
     removal_started_at: Option<Instant>,
     pass1_center_embeddings: Vec<Embedding>,
     last_face_bbox: Option<BoundingBox>,
+    last_mesh_dots: Vec<Point2D>,
     last_capture_at: Option<Instant>,
     entries: Vec<EnrolledEmbedding>,
 }
@@ -285,6 +293,7 @@ where
             removal_started_at: None,
             pass1_center_embeddings: Vec::new(),
             last_face_bbox: None,
+            last_mesh_dots: Vec::with_capacity(MESH_OVERLAY_INDICES.len()),
             last_capture_at: None,
             entries: Vec::with_capacity(capacity),
         }
@@ -309,6 +318,22 @@ where
     #[inline]
     pub fn last_face_bbox(&self) -> Option<BoundingBox> {
         self.last_face_bbox
+    }
+
+    /// Returns the most recently sampled facial mesh points in frame pixel coordinates
+    /// (for subtle UI tracking dots during enrollment).
+    #[inline]
+    pub fn last_mesh_dots(&self) -> &[Point2D] {
+        &self.last_mesh_dots
+    }
+
+    fn capture_mesh_dots(&mut self, mesh: &FaceMesh468) {
+        self.last_mesh_dots.clear();
+        for &idx in &MESH_OVERLAY_INDICES {
+            if let Some(pt) = mesh.point(idx) {
+                self.last_mesh_dots.push(pt);
+            }
+        }
     }
 
     /// Allows the caller (GUI skip button or CLI keypress) to finish immediately during
@@ -339,6 +364,7 @@ where
         let luminance = frame.mean_luminance();
         if luminance < self.config.min_luminance {
             self.last_face_bbox = None;
+            self.last_mesh_dots.clear();
             self.reset_transient_streaks();
             return Ok(EnrollmentStep::LowLight { luminance });
         }
@@ -346,11 +372,13 @@ where
         let detections = self.detector.detect(frame)?;
         if detections.is_empty() {
             self.last_face_bbox = None;
+            self.last_mesh_dots.clear();
             self.reset_transient_streaks();
             return Ok(EnrollmentStep::NoFace);
         }
         if detections.len() > 1 {
             self.last_face_bbox = None;
+            self.last_mesh_dots.clear();
             self.reset_transient_streaks();
             return Ok(EnrollmentStep::MultipleFaces {
                 count: detections.len(),
@@ -570,6 +598,7 @@ where
         now: Instant,
     ) -> Result<EnrollmentStep, VisionError> {
         let mesh = self.landmarks.detect_landmarks(frame, face)?;
+        self.capture_mesh_dots(&mesh);
         let current = mesh.estimate_head_pose();
         let required = self.config.frames_per_pose.max(1);
         let total_poses = PoseTarget::ALL.len();
@@ -714,6 +743,7 @@ where
         // 2. Require head looking straight at Center before evaluating glasses removal
         //    (profile/turned faces distort eyewear visibility).
         let mesh = self.landmarks.detect_landmarks(frame, face)?;
+        self.capture_mesh_dots(&mesh);
         let pose = mesh.estimate_head_pose();
         if !PoseTarget::Center.matches(pose) {
             self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };

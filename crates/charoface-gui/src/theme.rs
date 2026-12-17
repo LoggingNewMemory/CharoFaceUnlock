@@ -491,14 +491,25 @@ pub fn split_row(ui: &mut Ui, add_left: impl FnOnce(&mut Ui), add_right: impl Fn
 
 /// State passed into [`draw_radial_enrollment_ring`].
 pub struct RadialRingState<'a> {
-    pub pose_counts: &'a [usize; 5],
-    pub frames_per_pose: usize,
+    pub morph_t: f32,
+    pub display_progress: f32,
     pub active_pose: Option<faceunlock_core::PoseTarget>,
     pub blink_stage: bool,
     pub awaiting_glasses_removal: bool,
     pub glasses_clear_frames: usize,
     pub glasses_clear_required: usize,
+    pub mesh_dots: &'a [(f32, f32)],
     pub time_secs: f64,
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+fn with_alpha(col: Color32, alpha: f32) -> Color32 {
+    let a = (col.a() as f32 * alpha.clamp(0.0, 1.0)).round() as u8;
+    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a)
 }
 
 fn draw_arc(
@@ -511,7 +522,7 @@ fn draw_arc(
     color: Color32,
 ) {
     let sweep = sweep_rad.clamp(0.0, std::f32::consts::TAU);
-    if sweep <= 0.001 {
+    if sweep <= 0.001 || color.a() == 0 {
         return;
     }
     if sweep >= std::f32::consts::TAU - 0.005 {
@@ -537,33 +548,80 @@ fn draw_arc(
     }
 }
 
-/// Draws a smooth circular progress ring around the mirrored circular enrollment camera aperture.
+/// Draws the OnePlus-style square-to-circle enrollment frame overlay: subtle glowing facial
+/// tracking dots across the face and a crisp clockwise circular progress ring hugging the circle.
 pub fn draw_radial_enrollment_ring(
     painter: &egui::Painter,
-    center: Pos2,
+    aperture_rect: egui::Rect,
     aperture_radius: f32,
+    corner_radius: u8,
     state: &RadialRingState<'_>,
 ) {
     use faceunlock_core::PoseTarget;
 
-    let ring_r = aperture_radius + 11.0;
-    let track_w = 7.0;
-    let req = state.frames_per_pose.max(1);
+    let center = aperture_rect.center();
+    let morph = state.morph_t.clamp(0.0, 1.0);
+    let ring_r = aperture_radius + 5.0;
+    let track_w = 5.0;
     let top_rad = -std::f32::consts::FRAC_PI_2;
 
-    // Subtle hairline border hugging the circular aperture
-    let border_col = if state.blink_stage || state.awaiting_glasses_removal {
-        Palette::GOLD_HIGHLIGHT
-    } else {
-        Palette::OUTLINE_SOFT
-    };
-    painter.circle_stroke(center, aperture_radius + 1.5, Stroke::new(1.5, border_col));
+    // 1. Subtle glowing facial tracking dots (fade in once morphed into circle & scanning)
+    if morph > 0.45 && !state.mesh_dots.is_empty() && !state.awaiting_glasses_removal {
+        let base_fade = ((morph - 0.45) / 0.55).clamp(0.0, 1.0);
+        // Stronger shimmer as scan nears completion
+        let completion_boost = 0.55 + 0.45 * state.display_progress.clamp(0.0, 1.0);
+        let scan_y = ((state.time_secs as f32 * 0.85) % 1.5) - 0.25;
+        let max_dot_r = aperture_radius - 6.0;
 
-    // Circular progress track
+        for (idx, &(nx, ny)) in state.mesh_dots.iter().enumerate() {
+            let pos = Pos2::new(
+                aperture_rect.left() + nx * aperture_rect.width(),
+                aperture_rect.top() + ny * aperture_rect.height(),
+            );
+            if pos.distance(center) > max_dot_r {
+                continue;
+            }
+            let wave = (1.0 - ((ny - scan_y).abs() / 0.28)).clamp(0.0, 1.0);
+            let twinkle = 0.72 + 0.28 * ((state.time_secs as f32 * 5.0 + idx as f32 * 0.9).sin());
+            let alpha =
+                (base_fade * completion_boost * (0.45 + 0.55 * wave) * twinkle).clamp(0.0, 0.95);
+            let dot_col = if wave > 0.45 {
+                Color32::from_rgba_unmultiplied(245, 255, 250, (alpha * 255.0) as u8)
+            } else {
+                with_alpha(Palette::EMERALD_TINT, alpha)
+            };
+            let glow_col = with_alpha(Palette::EMERALD_DOT, alpha * 0.35);
+            let r = 1.5 + wave * 0.9;
+            painter.circle_filled(pos, r + 1.6, glow_col);
+            painter.circle_filled(pos, r, dot_col);
+        }
+    }
+
+    // 2. Crisp frame border while in rounded-square framing mode (fades out as circle ring takes over)
+    let square_alpha = (1.0 - (morph - 0.35).max(0.0) / 0.55).clamp(0.0, 1.0);
+    if square_alpha > 0.02 {
+        painter.rect_stroke(
+            aperture_rect.expand(1.0),
+            CornerRadius::same(corner_radius),
+            Stroke::new(2.0, with_alpha(Palette::OUTLINE_VARIANT, square_alpha)),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    // 3. Smooth circular progress ring tightly hugging the circle perimeter (fades in as morph -> 1)
+    let ring_alpha = ((morph - 0.35) / 0.65).clamp(0.0, 1.0);
+    if ring_alpha <= 0.01 {
+        return;
+    }
+
+    // Light background track
     painter.circle_stroke(
         center,
         ring_r,
-        Stroke::new(track_w, Palette::OUTLINE_VARIANT),
+        Stroke::new(
+            track_w,
+            with_alpha(Palette::OUTLINE_VARIANT, ring_alpha * 0.75),
+        ),
     );
 
     if state.awaiting_glasses_removal {
@@ -577,99 +635,153 @@ pub fn draw_radial_enrollment_ring(
                 top_rad,
                 frac * std::f32::consts::TAU,
                 track_w,
-                Palette::GOLD_HIGHLIGHT,
+                with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha),
             );
         } else {
-            let orbit = (state.time_secs as f32 * 2.4) % std::f32::consts::TAU;
+            let orbit = (state.time_secs as f32 * 2.5) % std::f32::consts::TAU;
             draw_arc(
                 painter,
                 center,
                 ring_r,
                 top_rad + orbit,
-                75.0_f32.to_radians(),
+                72.0_f32.to_radians(),
                 track_w,
-                Palette::GOLD_HIGHLIGHT,
+                with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha),
             );
         }
     } else if state.blink_stage {
-        let orbit = (state.time_secs as f32 * 2.8) % std::f32::consts::TAU;
+        let orbit = (state.time_secs as f32 * 2.9) % std::f32::consts::TAU;
         draw_arc(
             painter,
             center,
             ring_r,
             top_rad + orbit,
-            75.0_f32.to_radians(),
+            72.0_f32.to_radians(),
             track_w,
-            Palette::GOLD_HIGHLIGHT,
+            with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha),
         );
     } else {
-        let captured_total: usize = state.pose_counts.iter().map(|&c| c.min(req)).sum();
-        let total_needed = (state.pose_counts.len() * req).max(1);
-        let progress = (captured_total as f32 / total_needed as f32).clamp(0.0, 1.0);
-
         draw_arc(
             painter,
             center,
             ring_r,
             top_rad,
-            progress * std::f32::consts::TAU,
+            state.display_progress.clamp(0.0, 1.0) * std::f32::consts::TAU,
             track_w,
-            Palette::EMERALD_DOT,
+            with_alpha(Palette::EMERALD_DOT, ring_alpha),
         );
 
-        // Directional outer highlight & cue for Up / Down / Left / Right
+        // Directional cue label outside the ring when turning head
         if let Some(target) = state.active_pose {
             let dir_info = match target {
                 PoseTarget::Center => None,
                 PoseTarget::Up => Some((
                     -90.0_f32,
-                    Pos2::new(center.x, center.y - ring_r - 22.0),
+                    Pos2::new(center.x, center.y - ring_r - 18.0),
                     "Look Up",
                 )),
                 PoseTarget::Down => Some((
                     90.0_f32,
-                    Pos2::new(center.x, center.y + ring_r + 22.0),
+                    Pos2::new(center.x, center.y + ring_r + 18.0),
                     "Look Down",
                 )),
                 PoseTarget::Left => Some((
                     180.0_f32,
-                    Pos2::new(center.x - ring_r - 36.0, center.y),
+                    Pos2::new(center.x - ring_r - 34.0, center.y),
                     "Left",
                 )),
                 PoseTarget::Right => Some((
                     0.0_f32,
-                    Pos2::new(center.x + ring_r + 38.0, center.y),
+                    Pos2::new(center.x + ring_r + 36.0, center.y),
                     "Right",
                 )),
             };
 
             if let Some((center_deg, label_pos, text)) = dir_info {
-                let pulse = 0.55 + 0.45 * ((state.time_secs as f32 * 4.5).sin() * 0.5 + 0.5);
-                let span_deg = 52.0;
-                let col = Color32::from_rgba_unmultiplied(
-                    Palette::GOLD_HIGHLIGHT.r(),
-                    Palette::GOLD_HIGHLIGHT.g(),
-                    Palette::GOLD_HIGHLIGHT.b(),
-                    (pulse * 255.0) as u8,
-                );
+                let pulse = 0.50 + 0.50 * ((state.time_secs as f32 * 4.5).sin() * 0.5 + 0.5);
+                let span_deg = 48.0;
                 draw_arc(
                     painter,
                     center,
-                    ring_r + 8.0,
+                    ring_r + 6.5,
                     (center_deg - span_deg * 0.5).to_radians(),
                     span_deg.to_radians(),
-                    3.2,
-                    col,
+                    2.8,
+                    with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha * pulse),
                 );
                 painter.text(
                     label_pos,
                     egui::Align2::CENTER_CENTER,
                     text,
                     font_semibold(12.0),
-                    Palette::PRIMARY_DARK,
+                    with_alpha(Palette::PRIMARY_DARK, ring_alpha),
                 );
             }
         }
+    }
+}
+
+/// Draws the animated circular checkmark confirmation icon (circle sweeps 360°, then checkmark
+/// strokes in smoothly) matching the post-enrollment confirmation screen.
+pub fn draw_animated_checkmark(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    elapsed_secs: f32,
+) {
+    let circle_t = ease_out_cubic((elapsed_secs / 0.36).clamp(0.0, 1.0));
+    let check_t = ease_out_cubic(((elapsed_secs - 0.22) / 0.30).clamp(0.0, 1.0));
+    let stroke_w = 3.4;
+
+    // Gentle soft emerald tint fill fading in
+    let fill_alpha = circle_t * 0.55;
+    painter.circle_filled(
+        center,
+        radius,
+        with_alpha(Palette::EMERALD_TINT, fill_alpha),
+    );
+
+    // Animated circular outline sweeping clockwise from 12 o'clock
+    draw_arc(
+        painter,
+        center,
+        radius,
+        -std::f32::consts::FRAC_PI_2,
+        circle_t * std::f32::consts::TAU,
+        stroke_w,
+        Palette::EMERALD_DOT,
+    );
+
+    if check_t <= 0.001 {
+        return;
+    }
+
+    // Two-segment checkmark polyline: p0 (left) -> p1 (bottom vertex) -> p2 (top-right)
+    let p0 = center + Vec2::new(-radius * 0.42, radius * 0.02);
+    let p1 = center + Vec2::new(-radius * 0.11, radius * 0.33);
+    let p2 = center + Vec2::new(radius * 0.44, -radius * 0.27);
+
+    let len1 = p0.distance(p1);
+    let len2 = p1.distance(p2);
+    let total = len1 + len2;
+    let drawn = check_t * total;
+
+    let stroke = Stroke::new(stroke_w, Palette::EMERALD_DOT);
+    let cap_r = stroke_w * 0.5;
+    painter.circle_filled(p0, cap_r, Palette::EMERALD_DOT);
+
+    if drawn <= len1 {
+        let f = (drawn / len1).clamp(0.0, 1.0);
+        let end = p0 + (p1 - p0) * f;
+        painter.line_segment([p0, end], stroke);
+        painter.circle_filled(end, cap_r, Palette::EMERALD_DOT);
+    } else {
+        painter.line_segment([p0, p1], stroke);
+        painter.circle_filled(p1, cap_r, Palette::EMERALD_DOT);
+        let f = ((drawn - len1) / len2).clamp(0.0, 1.0);
+        let end = p1 + (p2 - p1) * f;
+        painter.line_segment([p1, end], stroke);
+        painter.circle_filled(end, cap_r, Palette::EMERALD_DOT);
     }
 }
 

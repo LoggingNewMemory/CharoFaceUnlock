@@ -27,9 +27,10 @@ use faceunlock_vision::EnrollmentMode;
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
 use crate::camera_preview::{CameraMode, EnrollmentHud};
 use crate::theme::{
-    Palette, PillTone, RadialRingState, card_frame, draw_radial_enrollment_ring, font_regular,
-    font_semibold, primary_button, radio_mode_card, secondary_button, small_primary_button,
-    soft_divider, split_row, split_row_centered, status_pill, subtile_frame, toggle_switch,
+    Palette, PillTone, RadialRingState, card_frame, draw_animated_checkmark,
+    draw_radial_enrollment_ring, font_regular, font_semibold, primary_button, radio_mode_card,
+    secondary_button, small_primary_button, soft_divider, split_row, split_row_centered,
+    status_pill, subtile_frame, toggle_switch,
 };
 
 /// Renders the currently selected sidebar page.
@@ -199,29 +200,32 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
     }
 }
 
-/// Circular mirrored camera aperture with smooth circular progress ring for face enrollment.
+/// Morphing rounded-square-to-circle camera aperture with facial tracking dots and smooth
+/// clockwise circular progress ring for face enrollment.
 fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &EnrollmentHud) {
     let mut cancel_now = false;
+
+    let req = hud.frames_per_pose.max(1);
+    let captured_total: usize = hud.pose_counts.iter().map(|&c| c.min(req)).sum();
+    let total_needed = (hud.pose_counts.len() * req).max(1);
+    let target_progress = if hud.blink_stage || hud.awaiting_glasses_removal {
+        0.0
+    } else {
+        captured_total as f32 / total_needed as f32
+    };
+    app.enroll_anim.step(hud.face_locked, target_progress);
 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         split_row_centered(
             ui,
-            42.0,
+            34.0,
             |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(
-                        RichText::new(&hud.stage_label)
-                            .font(font_semibold(16.0))
-                            .color(Palette::PRIMARY_DARK),
-                    );
-                    ui.label(
-                        RichText::new(&hud.guidance)
-                            .font(font_semibold(13.0))
-                            .color(Palette::GOLD_TEXT),
-                    );
-                });
+                ui.label(
+                    RichText::new(&hud.stage_label)
+                        .font(font_semibold(16.0))
+                        .color(Palette::PRIMARY_DARK),
+                );
             },
             |ui| {
                 if secondary_button(ui, "Cancel").clicked() {
@@ -230,28 +234,36 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
             },
         );
 
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
         let avail_w = ui.available_width();
-        let studio_h = 285.0;
+        let studio_h = 264.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, studio_h), Sense::hover());
-        let painter = ui.painter_at(rect);
         let center = rect.center();
         let aperture_radius = 104.0;
         let aperture_rect = Rect::from_center_size(center, Vec2::splat(aperture_radius * 2.0));
 
-        painter.circle_filled(center, aperture_radius, Palette::SURFACE_CONTAINER);
+        // Smoothly morph corner radius from rounded square (20px) into a full circle (104px)
+        let morph = app.enroll_anim.morph_t;
+        let corner_r = (20.0 + (aperture_radius - 20.0) * morph).round() as u8;
+
+        {
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(
+                aperture_rect,
+                CornerRadius::same(corner_r),
+                Palette::SURFACE_CONTAINER,
+            );
+        }
 
         if let Some(ref tex) = app.preview_texture
             && app.camera.is_running()
         {
-            painter.image(
-                tex.id(),
-                aperture_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            egui::Image::from_texture(tex)
+                .corner_radius(CornerRadius::same(corner_r))
+                .paint_at(ui, aperture_rect);
         } else {
+            let painter = ui.painter_at(rect);
             painter.text(
                 center,
                 egui::Align2::CENTER_CENTER,
@@ -262,26 +274,101 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
         }
 
         let time_secs = ui.input(|i| i.time);
-        draw_radial_enrollment_ring(
-            &painter,
-            center,
-            aperture_radius,
-            &RadialRingState {
-                pose_counts: &hud.pose_counts,
-                frames_per_pose: hud.frames_per_pose,
-                active_pose: hud.active_pose,
-                blink_stage: hud.blink_stage,
-                awaiting_glasses_removal: hud.awaiting_glasses_removal,
-                glasses_clear_frames: hud.glasses_clear_frames,
-                glasses_clear_required: hud.glasses_clear_required,
-                time_secs,
-            },
-        );
+        {
+            let painter = ui.painter_at(rect);
+            draw_radial_enrollment_ring(
+                &painter,
+                aperture_rect,
+                aperture_radius,
+                corner_r,
+                &RadialRingState {
+                    morph_t: morph,
+                    display_progress: app.enroll_anim.display_progress,
+                    active_pose: hud.active_pose,
+                    blink_stage: hud.blink_stage,
+                    awaiting_glasses_removal: hud.awaiting_glasses_removal,
+                    glasses_clear_frames: hud.glasses_clear_frames,
+                    glasses_clear_required: hud.glasses_clear_required,
+                    mesh_dots: &hud.mesh_dots,
+                    time_secs,
+                },
+            );
+        }
+
+        ui.add_space(6.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(&hud.guidance)
+                    .font(font_semibold(13.5))
+                    .color(Palette::TEXT_PRIMARY),
+            );
+        });
+        ui.add_space(4.0);
+
         ui.ctx().request_repaint();
     });
 
     if cancel_now {
         app.queue_command(AppCommand::CancelEnrollment);
+    }
+}
+
+/// Animated post-enrollment confirmation card ("Face added" + circular checkmark + Done button).
+fn render_enrollment_done_card(app: &mut CharoGuiApp, ui: &mut Ui, started_at: std::time::Instant) {
+    let elapsed = started_at.elapsed().as_secs_f32();
+    let mut done_clicked = false;
+
+    card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.add_space(26.0);
+
+        ui.vertical_centered(|ui| {
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), Sense::hover());
+            draw_animated_checkmark(&ui.painter_at(icon_rect), icon_rect.center(), 33.0, elapsed);
+
+            ui.add_space(16.0);
+            ui.label(
+                RichText::new("Face added")
+                    .font(font_semibold(18.5))
+                    .color(Palette::TEXT_PRIMARY),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Face unlock is now available.")
+                    .font(font_regular(13.0))
+                    .color(Palette::TEXT_SECONDARY),
+            );
+
+            ui.add_space(28.0);
+            ui.label(
+                RichText::new("Face data is stored locally on this device.")
+                    .font(font_regular(11.5))
+                    .color(Palette::TEXT_MUTED),
+            );
+            ui.add_space(12.0);
+
+            let done_btn = egui::Button::new(
+                RichText::new("Done")
+                    .font(font_semibold(13.5))
+                    .color(Palette::ON_PRIMARY),
+            )
+            .fill(Palette::PRIMARY_DARK)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(19))
+            .min_size(Vec2::new(200.0, 38.0));
+            if ui.add(done_btn).clicked() {
+                done_clicked = true;
+            }
+        });
+
+        ui.add_space(22.0);
+    });
+
+    if elapsed < 0.70 {
+        ui.ctx().request_repaint();
+    }
+    if done_clicked {
+        app.queue_command(AppCommand::DismissEnrollmentDone);
     }
 }
 
@@ -705,15 +792,15 @@ fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
         ui.add_space(12.0);
     }
 
-    // Circular 60-tick Enrollment Studio (when enrolling)
     if let Some(hud) = app.latest_enroll_hud.clone()
         && matches!(app.camera.mode(), CameraMode::Enroll(_))
     {
         render_circular_enrollment_card(app, ui, &hud);
-        ui.add_space(16.0);
+    } else if let Some(done_at) = app.enrollment_done_at {
+        render_enrollment_done_card(app, ui, done_at);
+    } else {
+        render_appearances_card(app, ui);
     }
-
-    render_appearances_card(app, ui);
 }
 
 fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
