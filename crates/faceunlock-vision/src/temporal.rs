@@ -80,6 +80,10 @@ pub struct ParallaxConfig {
     /// If global face translation exceeds `global_shift_threshold`, internal ratio span must be at
     /// least this value; otherwise the face is moving as a rigid 2D plane (default `0.010`).
     pub min_ratio_span_under_motion: f32,
+    /// Maximum single-frame face center jump (in units of inter-ocular distance) before treating
+    /// the detection as a different face track and resetting the parallax window cleanly instead
+    /// of mixing two people's landmarks (default `1.20`).
+    pub max_inter_frame_jump: f32,
 }
 
 impl Default for ParallaxConfig {
@@ -89,6 +93,7 @@ impl Default for ParallaxConfig {
             min_micro_change: 0.002,
             global_shift_threshold: 0.06,
             min_ratio_span_under_motion: 0.010,
+            max_inter_frame_jump: 1.20,
         }
     }
 }
@@ -166,6 +171,17 @@ impl NonRigidParallaxChecker {
                 required: self.config.window_frames,
             };
         };
+
+        // Guard against inter-frame subject swap: if the detected face jumped abruptly in a
+        // single frame (e.g. switched between foreground user and a bystander), restart the
+        // 4-frame window cleanly rather than computing bogus ratios across two different people.
+        if let Some(prev) = self.window.back() {
+            let jump = (sample.norm_center.0 - prev.norm_center.0)
+                .hypot(sample.norm_center.1 - prev.norm_center.1);
+            if jump > self.config.max_inter_frame_jump {
+                self.window.clear();
+            }
+        }
 
         if self.window.len() >= self.config.window_frames {
             self.window.pop_front();

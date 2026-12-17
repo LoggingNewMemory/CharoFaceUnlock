@@ -27,6 +27,7 @@ use crate::glasses::{
     DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD,
     DEFAULT_MASK_REJECT_THRESHOLD, DEFAULT_SUNGLASSES_REJECT_THRESHOLD,
 };
+use crate::subject::{EnrollmentSubjectSelection, PrimarySubjectConfig, select_enrollment_subject};
 use crate::traits::{
     EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource, GlassesDetector, LandmarkDetector,
     LivenessDetector, LivenessScore,
@@ -82,6 +83,12 @@ pub struct EnrollmentConfig {
     /// Minimum cosine similarity against Pass 1 center embeddings when confirming removal so
     /// a different person cannot hijack the second pass.
     pub same_person_min_similarity: f32,
+    /// Minimum cosine similarity against the Step 0 anchor embedding throughout blink and
+    /// multi-pose capture (default `0.48`, loose enough for pose turns/glasses while blocking
+    /// another person stepping into frame).
+    pub anchor_min_similarity: f32,
+    /// Foreground subject ranking, minimum size, and ambiguity gate settings.
+    pub subject: PrimarySubjectConfig,
     /// Hysteresis eye-state blink verifier configuration used in State 1.
     pub blink: EyeBlinkConfig,
 }
@@ -105,6 +112,8 @@ impl Default for EnrollmentConfig {
             min_removal_delay: Duration::from_millis(1200),
             glasses_removal_frames: 6,
             same_person_min_similarity: 0.55,
+            anchor_min_similarity: 0.48,
+            subject: PrimarySubjectConfig::for_enrollment(),
             blink: EyeBlinkConfig::default(),
         }
     }
@@ -149,6 +158,10 @@ pub enum EnrollmentStep {
     },
     SpoofRejected {
         liveness: LivenessScore,
+    },
+    /// A different person stepped in front of the camera mid-enrollment (failed anchor lock).
+    AnchorMismatch {
+        similarity: f32,
     },
     /// Free guardrail from `FaceAttribNet`: user is wearing a face mask during enrollment.
     MaskDetected {
@@ -232,6 +245,7 @@ pub struct EnrollmentSession<D, L, M, C, E, G> {
     active_appearance: Appearance,
     will_chain_standard: bool,
     removal_started_at: Option<Instant>,
+    anchor_embedding: Option<Embedding>,
     pass1_center_embeddings: Vec<Embedding>,
     last_face_bbox: Option<BoundingBox>,
     last_capture_at: Option<Instant>,
@@ -283,6 +297,7 @@ where
             active_appearance: initial_appearance,
             will_chain_standard: false,
             removal_started_at: None,
+            anchor_embedding: None,
             pass1_center_embeddings: Vec::new(),
             last_face_bbox: None,
             last_capture_at: None,
@@ -344,24 +359,46 @@ where
         }
 
         let detections = self.detector.detect(frame)?;
-        if detections.is_empty() {
-            self.last_face_bbox = None;
-            self.reset_transient_streaks();
-            return Ok(EnrollmentStep::NoFace);
-        }
-        if detections.len() > 1 {
-            self.last_face_bbox = None;
-            self.reset_transient_streaks();
-            return Ok(EnrollmentStep::MultipleFaces {
-                count: detections.len(),
-            });
-        }
-        let face = detections[0];
+        let (face, switched_track, bystanders_present) = match select_enrollment_subject(
+            &detections,
+            frame.width(),
+            frame.height(),
+            self.last_face_bbox,
+            &self.config.subject,
+        ) {
+            EnrollmentSubjectSelection::None => {
+                self.last_face_bbox = None;
+                self.reset_transient_streaks();
+                return Ok(EnrollmentStep::NoFace);
+            }
+            EnrollmentSubjectSelection::TooSmall {
+                largest_height_ratio,
+            } => {
+                self.last_face_bbox = None;
+                self.reset_transient_streaks();
+                return Ok(EnrollmentStep::FaceTooSmall {
+                    height_ratio: largest_height_ratio,
+                });
+            }
+            EnrollmentSubjectSelection::Ambiguous { count } => {
+                self.reset_transient_streaks();
+                return Ok(EnrollmentStep::MultipleFaces { count });
+            }
+            EnrollmentSubjectSelection::Selected {
+                detection,
+                switched_track,
+                bystanders_present,
+            } => (detection, switched_track, bystanders_present),
+        };
         self.last_face_bbox = Some(face.bbox);
 
         match self.stage {
-            EnrollmentStage::FramingAndLiveness => self.step_framing(frame, &face),
-            EnrollmentStage::BlinkVerification => self.step_blink(frame, &face, now),
+            EnrollmentStage::FramingAndLiveness => {
+                self.step_framing(frame, &face, bystanders_present)
+            }
+            EnrollmentStage::BlinkVerification => {
+                self.step_blink(frame, &face, switched_track, now)
+            }
             EnrollmentStage::PoseCapture {
                 appearance,
                 pose,
@@ -377,7 +414,7 @@ where
                 now,
             ),
             EnrollmentStage::AwaitGlassesRemoval { clear_frames } => {
-                self.step_await_glasses_removal(frame, &face, clear_frames, now)
+                self.step_await_glasses_removal(frame, &face, clear_frames, bystanders_present, now)
             }
             EnrollmentStage::Complete => Ok(EnrollmentStep::Completed {
                 entries: self.entries.clone(),
@@ -434,6 +471,7 @@ where
         &mut self,
         frame: &Frame,
         face: &FaceDetection,
+        bystanders_present: bool,
     ) -> Result<EnrollmentStep, VisionError> {
         if let Some(geo_step) = self.check_framing_geometry(frame, face) {
             self.reset_transient_streaks();
@@ -444,7 +482,7 @@ where
         if self.config.require_passive_liveness
             && let Some(ref mut liveness) = self.liveness
         {
-            let score = liveness.assess(frame, &face.bbox)?;
+            let score = liveness.assess_with_context(frame, &face.bbox, bystanders_present)?;
             if !score.is_live(self.config.min_liveness_real) {
                 self.reset_transient_streaks();
                 return Ok(EnrollmentStep::SpoofRejected { liveness: score });
@@ -516,6 +554,10 @@ where
                     self.will_chain_standard = false;
                 }
             }
+            // Lock Step 0 anchor embedding in RAM so a bystander leaning in mid-enrollment
+            // cannot contaminate subsequent blink, pose, or glasses-removal captures.
+            let aligned = frame.align_face_112(face)?;
+            self.anchor_embedding = Some(self.embedder.extract(&aligned)?);
             self.blink.reset();
             self.stage = EnrollmentStage::BlinkVerification;
         }
@@ -533,12 +575,31 @@ where
         &mut self,
         frame: &Frame,
         face: &FaceDetection,
+        switched_track: bool,
         now: Instant,
     ) -> Result<EnrollmentStep, VisionError> {
         let aligned = frame.align_face_112(face)?;
+        if switched_track {
+            self.blink.reset();
+            if let Some(ref anchor) = self.anchor_embedding {
+                let live = self.embedder.extract(&aligned)?;
+                let sim = live.similarity(anchor).unwrap_or(0.0);
+                if sim < self.config.anchor_min_similarity {
+                    return Ok(EnrollmentStep::AnchorMismatch { similarity: sim });
+                }
+            }
+        }
         let probs = self.eye_state.classify_aligned(&aligned)?;
         let obs = self.blink.update(probs, face.landmarks.nose, now);
         if obs.state.is_verified() {
+            if let Some(ref anchor) = self.anchor_embedding {
+                let live = self.embedder.extract(&aligned)?;
+                let sim = live.similarity(anchor).unwrap_or(0.0);
+                if sim < self.config.anchor_min_similarity {
+                    self.blink.reset();
+                    return Ok(EnrollmentStep::AnchorMismatch { similarity: sim });
+                }
+            }
             self.stage = EnrollmentStage::PoseCapture {
                 appearance: self.active_appearance,
                 pose: PoseTarget::ALL[0],
@@ -594,6 +655,15 @@ where
         // Capture L2-normalized 512-d embedding tagged with pose & active appearance.
         let aligned = frame.align_face_112(face)?;
         let embedding = self.embedder.extract(&aligned)?;
+
+        // Anchor embedding lock: ensure this capture still belongs to the same person from Step 0
+        // so a friend leaning into frame mid-wizard can never pollute the enrolled profile.
+        if let Some(ref anchor) = self.anchor_embedding {
+            let sim = embedding.similarity(anchor).unwrap_or(0.0);
+            if sim < self.config.anchor_min_similarity {
+                return Ok(EnrollmentStep::AnchorMismatch { similarity: sim });
+            }
+        }
 
         if self.will_chain_standard
             && appearance == Appearance::WithGlasses
@@ -660,6 +730,7 @@ where
         frame: &Frame,
         face: &FaceDetection,
         clear_frames: usize,
+        bystanders_present: bool,
         now: Instant,
     ) -> Result<EnrollmentStep, VisionError> {
         let required = self.config.glasses_removal_frames.max(1);
@@ -672,7 +743,7 @@ where
         if self.config.require_passive_liveness
             && let Some(ref mut liveness) = self.liveness
         {
-            let score = liveness.assess(frame, &face.bbox)?;
+            let score = liveness.assess_with_context(frame, &face.bbox, bystanders_present)?;
             if !score.is_live(self.config.min_liveness_real) {
                 self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
                 return Ok(EnrollmentStep::SpoofRejected { liveness: score });
@@ -1270,12 +1341,14 @@ mod tests {
             },
             ScriptedEmbedder {
                 vectors: vec![
+                    [1.0, 0.0, 0.0], // Step 0 anchor
+                    [1.0, 0.0, 0.0], // Blink verify anchor check
+                    [1.0, 0.0, 0.0], // Pose 1..5
                     [1.0, 0.0, 0.0],
                     [1.0, 0.0, 0.0],
                     [1.0, 0.0, 0.0],
                     [1.0, 0.0, 0.0],
-                    [1.0, 0.0, 0.0],
-                    [0.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0], // Different person during removal transition
                 ],
                 idx: 0,
             },
@@ -1380,5 +1453,108 @@ mod tests {
             }
         ));
         assert_eq!(session.stage(), EnrollmentStage::BlinkVerification);
+    }
+
+    #[test]
+    fn enrollment_ignores_background_friend_and_enforces_anchor_embedding_lock() {
+        let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
+        let cfg = EnrollmentConfig {
+            framing_stable_frames: 1,
+            frames_per_pose: 1,
+            min_sample_interval: Duration::from_millis(10),
+            mode: EnrollmentMode::Single(Appearance::Standard),
+            ..EnrollmentConfig::default()
+        };
+
+        // Background friend has higher confidence (0.99) than user (0.95) but smaller area (<16% w).
+        let bg_friend = FaceDetection {
+            bbox: BoundingBox::new(470.0, 50.0, 85.0, 100.0),
+            score: 0.99,
+            landmarks: centered_face().landmarks,
+        };
+
+        // Embedder script:
+        // 0: Step 0 anchor = [1, 0, 0] (user)
+        // 1: Blink verify check = [1, 0, 0] (user)
+        // 2: Pose 0 Center -> bystander leans in with orthogonal vector [0, 1, 0] -> MUST BE REJECTED!
+        // 3..: User returns with [1, 0, 0] -> completes enrollment cleanly with ZERO bystander vectors!
+        let mut emb_seq = vec![[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        for _ in 0..8 {
+            emb_seq.push([1.0, 0.0, 0.0]);
+        }
+
+        let mut meshes = vec![(8.0, 0.0, 0.0)]; // Center frame for bystander rejection
+        meshes.extend(five_pose_script(1));
+
+        let mut session = EnrollmentSession::new(
+            StubDetector(vec![bg_friend, centered_face()]),
+            Some(StubLiveness(
+                LivenessScore::from_probabilities(0.01, 0.98, 0.01).unwrap(),
+            )),
+            ScriptedMesh {
+                frames: meshes,
+                idx: 0,
+            },
+            ScriptedEyeState {
+                probs: vec![(0.95, 0.94), (0.94, 0.93), (0.08, 0.12), (0.95, 0.94)],
+                idx: 0,
+            },
+            ScriptedEmbedder {
+                vectors: emb_seq,
+                idx: 0,
+            },
+            None::<ScriptedGlasses>,
+            cfg,
+        );
+
+        let t0 = Instant::now();
+        // Framing succeeds despite background friend in detections!
+        assert!(matches!(
+            session.process_frame(&frame, t0).unwrap(),
+            EnrollmentStep::FramingProgress { .. }
+        ));
+        assert_eq!(session.stage(), EnrollmentStage::BlinkVerification);
+
+        // Blink completes cleanly
+        let mut t = t0;
+        let mut blink_ok = false;
+        for _ in 0..4 {
+            t += Duration::from_millis(40);
+            if matches!(
+                session.process_frame(&frame, t).unwrap(),
+                EnrollmentStep::BlinkVerified { .. }
+            ) {
+                blink_ok = true;
+                break;
+            }
+        }
+        assert!(blink_ok);
+
+        // First pose frame has orthogonal bystander vector -> AnchorMismatch!
+        t += Duration::from_millis(50);
+        assert!(matches!(
+            session.process_frame(&frame, t).unwrap(),
+            EnrollmentStep::AnchorMismatch { similarity } if similarity < 0.1
+        ));
+
+        // Remaining 5 pose captures belong to user -> completes with ONLY user's embeddings.
+        let mut completed = None;
+        for _ in 0..10 {
+            t += Duration::from_millis(50);
+            if let EnrollmentStep::Completed { entries } = session.process_frame(&frame, t).unwrap()
+            {
+                completed = Some(entries);
+                break;
+            }
+        }
+        let entries = completed.expect("enrollment should finish cleanly");
+        assert_eq!(entries.len(), 5);
+        let user_ref = Embedding::from_raw(&[1.0, 0.0, 0.0]).unwrap();
+        for e in &entries {
+            assert!(
+                e.embedding().similarity(&user_ref).unwrap() > 0.99,
+                "bystander vector must never be mixed into enrolled profile"
+            );
+        }
     }
 }

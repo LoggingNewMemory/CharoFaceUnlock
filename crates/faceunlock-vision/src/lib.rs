@@ -28,6 +28,7 @@ pub mod pipeline;
 pub mod pipewire_camera;
 pub mod recognition;
 pub mod runtime;
+pub mod subject;
 pub mod temporal;
 pub mod traits;
 pub mod yunet;
@@ -64,6 +65,10 @@ pub use pipeline::{
 pub use pipewire_camera::PipeWireCamera;
 pub use recognition::{MobileFaceNetConfig, MobileFaceNetEmbedder};
 pub use runtime::{InferenceConfig, OptimizationLevel};
+pub use subject::{
+    AuthSubjectSelection, EnrollmentSubjectSelection, PrimarySubjectConfig, is_same_tracked_face,
+    score_primary_candidate, select_auth_subject, select_enrollment_subject,
+};
 pub use temporal::{
     ConsensusStatus, ConsensusTracker, DEFAULT_CONSENSUS_WINDOW,
     HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, NonRigidParallaxChecker,

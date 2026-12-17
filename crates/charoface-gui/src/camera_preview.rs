@@ -451,7 +451,13 @@ impl CameraPreviewController {
                                 EnrollmentStep::MultipleFaces { .. } => {
                                     hud.face_locked = false;
                                     hud.guidance =
-                                        "Only one person should be in front of the camera."
+                                        "Multiple faces detected — keep only your face in view."
+                                            .to_string();
+                                }
+                                EnrollmentStep::AnchorMismatch { .. } => {
+                                    hud.stage_label = "Stay In Frame".to_string();
+                                    hud.guidance =
+                                        "Different face detected — keep only your face in view."
                                             .to_string();
                                 }
                                 EnrollmentStep::FaceTooSmall { .. } => {

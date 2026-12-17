@@ -16,13 +16,14 @@
 
 use std::time::Instant;
 
-use faceunlock_core::{Embedding, FaceDetection};
+use faceunlock_core::{BoundingBox, Embedding, FaceDetection};
 
 use crate::blink::{
     EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier, PASSIVE_EYES_OPEN_THRESHOLD,
 };
 use crate::error::VisionError;
 use crate::frame::Frame;
+use crate::subject::{PrimarySubjectConfig, select_auth_subject};
 use crate::temporal::{
     ConsensusStatus, ConsensusTracker, DEFAULT_CONSENSUS_WINDOW,
     HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, NonRigidParallaxChecker,
@@ -157,6 +158,7 @@ pub struct AuthPipeline<D, L, E> {
     embedder: E,
     parallax: NonRigidParallaxChecker,
     consensus: ConsensusTracker,
+    tracked_bbox: Option<BoundingBox>,
     config: AuthPipelineConfig,
 }
 
@@ -176,14 +178,16 @@ where
                 config.consensus_frames,
                 config.consensus_window,
             ),
+            tracked_bbox: None,
             config,
         }
     }
 
-    /// Resets multi-frame parallax and consensus buffers between authentication attempts.
+    /// Resets multi-frame parallax, face track, and consensus buffers between authentication attempts.
     pub fn reset(&mut self) {
         self.parallax.reset();
         self.consensus.reset();
+        self.tracked_bbox = None;
     }
 
     /// Evaluates a single RGB [`Frame`] against a user's enrolled embeddings.
@@ -198,10 +202,22 @@ where
             return Ok(FrameAuthOutcome::LowLight { luminance });
         }
 
-        let Some(detection) = self.detector.detect_largest(frame)? else {
+        let detections = self.detector.detect(frame)?;
+        let Some(sel) = select_auth_subject(
+            &detections,
+            frame.width(),
+            frame.height(),
+            self.tracked_bbox,
+            &PrimarySubjectConfig::for_auth(),
+        ) else {
             self.reset();
             return Ok(FrameAuthOutcome::NoFace);
         };
+        if sel.switched_track {
+            self.parallax.reset();
+        }
+        let detection = sel.detection;
+        self.tracked_bbox = Some(detection.bbox);
 
         // 4-frame non-rigid / 3D parallax check (blocks frozen or rigidly translating photos).
         let parallax_verdict = if self.config.enable_parallax_check {
@@ -227,7 +243,9 @@ where
         };
 
         // Anti-Spoofing First: reject photo/screen replays before identity feature extraction.
-        let liveness = self.liveness.assess(frame, &detection.bbox)?;
+        let liveness =
+            self.liveness
+                .assess_with_context(frame, &detection.bbox, sel.bystanders_present)?;
         if !liveness.is_live(self.config.liveness_threshold) {
             self.consensus.reset();
             return Ok(FrameAuthOutcome::SpoofRejected {
@@ -273,6 +291,7 @@ pub struct BlinkAuthPipeline<D, C, E, L> {
     blink: EyeBlinkVerifier,
     parallax: NonRigidParallaxChecker,
     consensus: ConsensusTracker,
+    tracked_bbox: Option<BoundingBox>,
     config: AuthPipelineConfig,
 }
 
@@ -306,15 +325,17 @@ where
                 config.consensus_frames,
                 config.consensus_window,
             ),
+            tracked_bbox: None,
             config,
         }
     }
 
-    /// Resets blink, parallax, and consensus state machines between authentication attempts.
+    /// Resets blink, parallax, face track, and consensus state machines between authentication attempts.
     pub fn reset(&mut self) {
         self.blink.reset();
         self.parallax.reset();
         self.consensus.reset();
+        self.tracked_bbox = None;
     }
 
     /// Evaluates one frame at timestamp `now` against `enrolled`.
@@ -330,10 +351,23 @@ where
             return Ok(FrameAuthOutcome::LowLight { luminance });
         }
 
-        let Some(detection) = self.detector.detect_largest(frame)? else {
+        let detections = self.detector.detect(frame)?;
+        let Some(sel) = select_auth_subject(
+            &detections,
+            frame.width(),
+            frame.height(),
+            self.tracked_bbox,
+            &PrimarySubjectConfig::for_auth(),
+        ) else {
             self.reset();
             return Ok(FrameAuthOutcome::NoFace);
         };
+        if sel.switched_track {
+            self.blink.reset();
+            self.parallax.reset();
+        }
+        let detection = sel.detection;
+        self.tracked_bbox = Some(detection.bbox);
 
         let parallax_verdict = if self.config.enable_parallax_check {
             let verdict = self.parallax.update(&detection);
@@ -363,7 +397,8 @@ where
             LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
         ) && let Some(ref mut liveness) = self.passive
         {
-            let score = liveness.assess(frame, &detection.bbox)?;
+            let score =
+                liveness.assess_with_context(frame, &detection.bbox, sel.bystanders_present)?;
             if !score.is_live(self.config.liveness_threshold) {
                 self.reset();
                 return Ok(FrameAuthOutcome::SpoofRejected {

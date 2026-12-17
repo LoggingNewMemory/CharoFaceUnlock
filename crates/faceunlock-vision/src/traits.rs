@@ -139,6 +139,19 @@ pub trait FaceDetector {
 pub trait LivenessDetector {
     /// Evaluates whether the face within `bbox` in `frame` is live or spoofed.
     fn assess(&mut self, frame: &Frame, bbox: &BoundingBox) -> Result<LivenessScore, VisionError>;
+
+    /// Evaluates liveness with awareness of whether background bystanders are visible in `frame`.
+    /// Multi-scale ensembles (e.g. `2.7x` v2 + `4.0x` v1se) use this to avoid false rejections
+    /// when a bystander's face or shoulder bleeds into the wide `4.0x` crop while the tight
+    /// `2.7x` crop strongly confirms a live foreground face.
+    fn assess_with_context(
+        &mut self,
+        frame: &Frame,
+        bbox: &BoundingBox,
+        _bystanders_present: bool,
+    ) -> Result<LivenessScore, VisionError> {
+        self.assess(frame, bbox)
+    }
 }
 
 /// Abstraction over any aligned-face identity feature extractor (e.g., MobileFaceNet).

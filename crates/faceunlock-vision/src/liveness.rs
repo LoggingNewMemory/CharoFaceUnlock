@@ -237,7 +237,43 @@ impl MiniFasNetEnsemble {
 
 impl LivenessDetector for MiniFasNetEnsemble {
     fn assess(&mut self, frame: &Frame, bbox: &BoundingBox) -> Result<LivenessScore, VisionError> {
+        self.assess_with_context(frame, bbox, false)
+    }
+
+    fn assess_with_context(
+        &mut self,
+        frame: &Frame,
+        bbox: &BoundingBox,
+        bystanders_present: bool,
+    ) -> Result<LivenessScore, VisionError> {
         let per_model = self.assess_each(frame, bbox)?;
+
+        // When another person is visibly behind/beside the user, their face or shoulder can
+        // enter the wide 4.0x MiniFASNetV1SE crop and pull its real-score down even though the
+        // tight 2.7x MiniFASNetV2 crop sees the foreground user cleanly. Trust the tight crop
+        // ONLY when it strongly confirms a live face (>= 0.90) and wide-crop degraded by > 0.15.
+        if bystanders_present && per_model.len() >= 2 {
+            let tight = per_model
+                .iter()
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, s)| *s);
+            let wide = per_model
+                .iter()
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, s)| *s);
+            if let (Some(t), Some(w)) = (tight, wide)
+                && t.real_probability() >= 0.90
+                && (t.real_probability() - w.real_probability()) > 0.15
+            {
+                debug!(
+                    tight_real = t.real_probability(),
+                    wide_real = w.real_probability(),
+                    "Wide 4.0x v1se crop degraded by background bystander; trusting tight 2.7x v2 crop"
+                );
+                return Ok(t);
+            }
+        }
+
         let scores: Vec<LivenessScore> = per_model.into_iter().map(|(_, s)| s).collect();
         LivenessScore::average(&scores)
     }

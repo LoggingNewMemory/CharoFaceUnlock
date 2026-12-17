@@ -167,7 +167,12 @@ fn capture_enrollment(
             }
             EnrollmentStep::MultipleFaces { count } => {
                 print_status(&format!(
-                    "Detected {count} faces — ensure only one face is visible"
+                    "Multiple faces detected ({count}) — keep only your face in view"
+                ));
+            }
+            EnrollmentStep::AnchorMismatch { similarity } => {
+                print_status(&format!(
+                    "Different face detected (sim={similarity:.2}) — keep only your face in view"
                 ));
             }
             EnrollmentStep::FaceTooSmall { height_ratio } => {

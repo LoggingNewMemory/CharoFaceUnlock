@@ -28,8 +28,9 @@ use faceunlock_vision::{
     HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, InferenceConfig,
     LivenessDetector, LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig,
     MobileFaceNetEmbedder, MrlEyeStateClassifier, NonRigidParallaxChecker,
-    PASSIVE_EYES_OPEN_THRESHOLD, ParallaxConfig, ParallaxVerdict, PipeWireCamera, V4lCamera,
-    VisionError, YuNetConfig, YuNetDetector, effective_match_threshold,
+    PASSIVE_EYES_OPEN_THRESHOLD, ParallaxConfig, ParallaxVerdict, PipeWireCamera,
+    PrimarySubjectConfig, V4lCamera, VisionError, YuNetConfig, YuNetDetector,
+    effective_match_threshold, select_auth_subject,
 };
 use tracing::{debug, info, warn};
 
@@ -405,6 +406,8 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
         let mut raw_frame_index = 0usize;
         let mut low_light_streak = 0usize;
         let mut saw_spoof = false;
+        let mut tracked_bbox = None;
+        let auth_subject_cfg = PrimarySubjectConfig::for_auth();
 
         while Instant::now() < deadline {
             raw_frame_index += 1;
@@ -456,25 +459,40 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 }
             };
 
-            let detection = match models.detector.detect_largest(&frame) {
-                Ok(Some(det)) => {
-                    if t_face_found_ms.is_none() {
-                        t_face_found_ms = Some(t_req.elapsed().as_millis() as u64);
-                    }
-                    det
-                }
-                Ok(None) => {
-                    blink.reset();
-                    parallax.reset();
-                    consensus.reset();
-                    continue;
-                }
+            let detections = match models.detector.detect(&frame) {
+                Ok(dets) => dets,
                 Err(err) => {
                     return IpcResponse::AuthFailed {
                         reason: AuthFailureReason::InternalError(err.to_string()),
                     };
                 }
             };
+            let Some(sel) = select_auth_subject(
+                &detections,
+                frame.width(),
+                frame.height(),
+                tracked_bbox,
+                &auth_subject_cfg,
+            ) else {
+                tracked_bbox = None;
+                blink.reset();
+                parallax.reset();
+                consensus.reset();
+                continue;
+            };
+            if t_face_found_ms.is_none() {
+                t_face_found_ms = Some(t_req.elapsed().as_millis() as u64);
+            }
+            if sel.switched_track {
+                debug!(
+                    user = username,
+                    "Tracked foreground face changed; resetting parallax and blink window"
+                );
+                blink.reset();
+                parallax.reset();
+            }
+            let detection = sel.detection;
+            tracked_bbox = Some(detection.bbox);
 
             // Stage 0: 4-frame non-rigid / 3D parallax check using YuNet's 5 landmarks (~120 ms).
             let parallax_verdict = parallax.update(&detection);
@@ -494,14 +512,16 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 continue;
             }
 
-            // Stage 1: Optional passive anti-spoofing first (MiniFASNet >= 0.90).
+            // Stage 1: Optional passive anti-spoofing first (MiniFASNet >= 0.90), crowd-aware
+            // when a background bystander could bleed into the wide 4.0x v1se crop.
             let mut passive_score = None;
             if matches!(
                 active_policy,
                 LivenessPolicy::Passive | LivenessPolicy::PassiveAndBlink
             ) && let Some(ref mut liveness) = models.liveness
             {
-                match liveness.assess(&frame, &detection.bbox) {
+                match liveness.assess_with_context(&frame, &detection.bbox, sel.bystanders_present)
+                {
                     Ok(score) if !score.is_live(self.config.liveness_threshold) => {
                         debug!(
                             user = username,
