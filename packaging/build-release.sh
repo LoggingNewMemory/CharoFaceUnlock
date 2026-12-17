@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
-# Builds a zstd-compressed GitHub Release archive (.tar.zst) + SHA-256 manifest.
+# Builds a GitHub Release archive (.zip) + SHA-256 manifest.
 #
 # Model bundling modes:
 #   default (recommended for public GitHub Releases):
@@ -41,7 +41,7 @@ usage() {
     cat <<'EOF'
 Usage: ./packaging/build-release.sh [OPTIONS]
 
-Packages Charo Face Unlock into a zstd-compressed GitHub Release tarball (.tar.zst)
+Packages Charo Face Unlock into a GitHub Release .zip archive
 containing pre-built binaries, install.sh, uninstall.sh, setup.sh, download_model.sh,
 LICENSES/, MODELS.md, CREDITS.md, and SHA256SUMS.
 
@@ -99,8 +99,8 @@ if [[ -z "${VERSION}" ]]; then
 fi
 VERSION="${VERSION#v}"
 
-if ! command -v zstd >/dev/null 2>&1; then
-    echo "Error: 'zstd' is required to create .tar.zst release archives." >&2
+if ! command -v zip >/dev/null 2>&1; then
+    echo "Error: 'zip' is required to create .zip release archives." >&2
     exit 1
 fi
 
@@ -198,11 +198,12 @@ echo "==> Generating internal SHA256SUMS..."
     find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's| \./| |' > SHA256SUMS
 )
 
-# Compress with zstd (fast extraction + strong compression)
+# Compress into .zip (preserving Unix executable permissions)
 mkdir -p "${OUT_DIR}"
-ARCHIVE_PATH="${OUT_DIR}/${PKG_NAME}.tar.zst"
+ARCHIVE_PATH="${OUT_DIR}/${PKG_NAME}.zip"
+rm -f "${ARCHIVE_PATH}" "${ARCHIVE_PATH}.sha256"
 echo "==> Compressing ${ARCHIVE_PATH}..."
-tar -C "${STAGE_ROOT}" -cf - "${PKG_NAME}" | zstd -T0 -15 -f -o "${ARCHIVE_PATH}"
+(cd "${STAGE_ROOT}" && zip -r -9 -q "${ARCHIVE_PATH}" "${PKG_NAME}")
 
 (
     cd "${OUT_DIR}"
@@ -215,5 +216,5 @@ echo "  Archive:  ${ARCHIVE_PATH} ($(du -h "${ARCHIVE_PATH}" | cut -f1))"
 echo "  Checksum: ${ARCHIVE_PATH}.sha256"
 echo ""
 echo "End-user installation:"
-echo "  tar --zstd -xf $(basename "${ARCHIVE_PATH}")"
+echo "  unzip $(basename "${ARCHIVE_PATH}")"
 echo "  cd ${PKG_NAME} && sudo ./install.sh"

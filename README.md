@@ -34,11 +34,11 @@ CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a ligh
 
 ### Install From GitHub Release (Pre-built, No Rust Required)
 
-Download the latest `charoface-v*-linux-x86_64.tar.zst` and `.sha256` from **GitHub Releases**, then run:
+Download the latest `charoface-v*-linux-x86_64.zip` and `.sha256` from **GitHub Releases**, then run:
 
 ```bash
-sha256sum -c charoface-v*-linux-x86_64.tar.zst.sha256
-tar --zstd -xf charoface-v*-linux-x86_64.tar.zst
+sha256sum -c charoface-v*-linux-x86_64.zip.sha256
+unzip charoface-v*-linux-x86_64.zip
 cd charoface-v*-linux-x86_64
 sudo ./install.sh
 ```
@@ -194,7 +194,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ./packaging/build-release.sh --version 0.1.0 --all-in-one
 ```
 
-Outputs a zstd-compressed `.tar.zst` tarball and `.sha256` checksum file in `dist/`.
+Outputs a `.zip` release archive and `.sha256` checksum file in `dist/`.
 
 ## Uninstall
 
