@@ -330,8 +330,7 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
 }
 
 fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
-    let mut start_enroll: Option<EnrollmentMode> = None;
-    let mut remove_glasses = false;
+    let mut start_enroll = false;
     let mut trigger_delete_profile = false;
 
     card_frame().show(ui, |ui| {
@@ -381,120 +380,53 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     .inner
                     .clicked()
                 {
-                    start_enroll = Some(EnrollmentMode::AutoDetect);
+                    start_enroll = true;
                 }
             },
         );
 
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "Glasses are detected automatically — if worn, enrolls with glasses first then asks you to remove them.",
-            )
-            .font(font_regular(11.5))
-            .color(Palette::TEXT_SECONDARY),
-        );
-
         ui.add_space(10.0);
 
-        // Standard appearance row
+        // Unified enrollment summary tile (auto-detects glasses when worn)
         subtile_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            split_row_centered(
-                ui,
-                38.0,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new("Standard (No Glasses)")
-                                .font(font_semibold(13.0))
-                                .color(Palette::TEXT_PRIMARY),
-                        );
-                        let sub = if std_count > 0 {
-                            format!("5 poses · {std_count} vectors enrolled")
-                        } else {
-                            "Not enrolled yet — click Enroll Face above".to_string()
-                        };
-                        ui.label(
-                            RichText::new(sub)
-                                .font(font_regular(11.5))
-                                .color(Palette::TEXT_SECONDARY),
-                        );
-                    });
-                },
-                |ui| {
-                    if ui
-                        .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
-                            secondary_button(ui, "Scan Only")
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        start_enroll = Some(EnrollmentMode::Single(Appearance::Standard));
-                    }
-                },
-            );
-        });
+            let (status_title, status_sub) = match (std_count > 0, glasses_count > 0) {
+                (true, true) => (
+                    "Standard + With Glasses",
+                    format!(
+                        "{total_count} vectors ({std_count} standard · {glasses_count} glasses) — both appearances active"
+                    ),
+                ),
+                (true, false) => (
+                    "Standard",
+                    format!(
+                        "{std_count} vectors enrolled — wear glasses during Re-enroll to include glasses automatically"
+                    ),
+                ),
+                (false, true) => (
+                    "With Glasses",
+                    format!("{glasses_count} vectors enrolled"),
+                ),
+                (false, false) => (
+                    "Not Enrolled",
+                    "Click Enroll Face — glasses are detected automatically if worn, then removed for standard scan."
+                        .to_string(),
+                ),
+            };
 
-        ui.add_space(8.0);
-
-        // With Glasses appearance row (optional)
-        subtile_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            split_row_centered(
-                ui,
-                38.0,
-                |ui| {
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(
-                            RichText::new("With Glasses (Optional)")
-                                .font(font_semibold(13.0))
-                                .color(Palette::TEXT_PRIMARY),
-                        );
-                        let sub = if glasses_count > 0 {
-                            format!("5 poses · {glasses_count} vectors · Glare-resistant blink CNN")
-                        } else {
-                            "Auto-enrolled if wearing glasses during Enroll Face".to_string()
-                        };
-                        ui.label(
-                            RichText::new(sub)
-                                .font(font_regular(11.5))
-                                .color(Palette::TEXT_SECONDARY),
-                        );
-                    });
-                },
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if glasses_count > 0
-                        && ui
-                            .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
-                                secondary_button(ui, "Remove")
-                            })
-                            .inner
-                            .clicked()
-                    {
-                        remove_glasses = true;
-                    }
-                    if ui
-                        .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
-                            secondary_button(
-                                ui,
-                                if glasses_count > 0 {
-                                    "Scan Only"
-                                } else {
-                                    "Add Glasses"
-                                },
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        start_enroll = Some(EnrollmentMode::Single(Appearance::WithGlasses));
-                    }
-                },
-            );
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                    RichText::new(status_title)
+                        .font(font_semibold(13.5))
+                        .color(Palette::TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(status_sub)
+                        .font(font_regular(11.5))
+                        .color(Palette::TEXT_SECONDARY),
+                );
+            });
         });
 
         if profile_exists {
@@ -539,11 +471,8 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         }
     });
 
-    if let Some(enroll_mode) = start_enroll {
-        app.queue_command(AppCommand::StartEnrollment(enroll_mode));
-    }
-    if remove_glasses {
-        app.queue_command(AppCommand::RemoveProfile { glasses_only: true });
+    if start_enroll {
+        app.queue_command(AppCommand::StartEnrollment(EnrollmentMode::AutoDetect));
     }
     if trigger_delete_profile {
         app.queue_command(AppCommand::RemoveProfile {
