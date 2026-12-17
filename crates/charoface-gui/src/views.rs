@@ -22,6 +22,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 use faceunlock_core::{Appearance, AuthPolicy, PoseTarget};
+use faceunlock_vision::EnrollmentMode;
 
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
 use crate::camera_preview::{CameraMode, EnrollmentHud};
@@ -195,6 +196,7 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
 /// Circular mirrored camera aperture with 60-tick radial progress ring for face enrollment.
 fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &EnrollmentHud) {
     let mut cancel_now = false;
+    let mut skip_removal = false;
 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -202,15 +204,31 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
             ui,
             |ui| {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(
-                        RichText::new(format!(
-                            "Live Enrollment ({}) — {}",
-                            hud.appearance, hud.stage_label
-                        ))
-                        .font(font_semibold(16.0))
-                        .color(Palette::PRIMARY_DARK),
-                    );
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(&hud.stage_label)
+                                .font(font_semibold(16.0))
+                                .color(Palette::PRIMARY_DARK),
+                        );
+                        if hud.two_step {
+                            let (badge, tone) = if hud.awaiting_glasses_removal {
+                                ("Take Off Glasses", PillTone::Gold)
+                            } else if hud.appearance == Appearance::WithGlasses {
+                                ("Glasses · Step 1 of 2", PillTone::Gold)
+                            } else {
+                                ("Without Glasses · Step 2 of 2", PillTone::Emerald)
+                            };
+                            status_pill(ui, badge, tone, true);
+                        } else if hud.mode == EnrollmentMode::AutoDetect {
+                            let (badge, tone) = if hud.glasses_detected {
+                                ("Glasses Detected", PillTone::Gold)
+                            } else {
+                                ("Auto-Detect", PillTone::Neutral)
+                            };
+                            status_pill(ui, badge, tone, false);
+                        }
+                    });
                     ui.label(
                         RichText::new(&hud.guidance)
                             .font(font_semibold(13.0))
@@ -219,9 +237,16 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                 });
             },
             |ui| {
-                if secondary_button(ui, "Cancel Enrollment").clicked() {
-                    cancel_now = true;
-                }
+                ui.horizontal(|ui| {
+                    if hud.awaiting_glasses_removal
+                        && secondary_button(ui, "Skip & Save Glasses Only").clicked()
+                    {
+                        skip_removal = true;
+                    }
+                    if secondary_button(ui, "Cancel Enrollment").clicked() {
+                        cancel_now = true;
+                    }
+                });
             },
         );
 
@@ -273,34 +298,50 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
 
         ui.add_space(10.0);
 
-        // 5-pose progress chips
+        // Progress chips: removal status while waiting for glasses off, otherwise 5-pose chips
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            for (i, pose) in PoseTarget::ALL.iter().enumerate() {
-                let count = hud.pose_counts[i];
-                let req = hud.frames_per_pose;
-                let tone = if count >= req {
-                    PillTone::Emerald
-                } else if hud.active_pose == Some(*pose) {
-                    PillTone::Gold
+            if hud.awaiting_glasses_removal {
+                status_pill(ui, "With Glasses · Saved", PillTone::Emerald, true);
+                let label = if hud.glasses_clear_frames > 0 {
+                    format!(
+                        "Confirming glasses removed {}/{}",
+                        hud.glasses_clear_frames, hud.glasses_clear_required
+                    )
                 } else {
-                    PillTone::Neutral
+                    "Waiting for glasses to be taken off...".to_string()
                 };
-                status_pill(ui, &format!("{pose:?} {count}/{req}"), tone, count >= req);
-            }
-            if let (Some(yaw), Some(pitch)) = (hud.yaw_deg, hud.pitch_deg) {
-                mono_chip(ui, &format!("Yaw {yaw:+.1}° · Pitch {pitch:+.1}°"), None);
+                status_pill(ui, &label, PillTone::Gold, false);
+            } else {
+                for (i, pose) in PoseTarget::ALL.iter().enumerate() {
+                    let count = hud.pose_counts[i];
+                    let req = hud.frames_per_pose;
+                    let tone = if count >= req {
+                        PillTone::Emerald
+                    } else if hud.active_pose == Some(*pose) {
+                        PillTone::Gold
+                    } else {
+                        PillTone::Neutral
+                    };
+                    status_pill(ui, &format!("{pose:?} {count}/{req}"), tone, count >= req);
+                }
+                if let (Some(yaw), Some(pitch)) = (hud.yaw_deg, hud.pitch_deg) {
+                    mono_chip(ui, &format!("Yaw {yaw:+.1}° · Pitch {pitch:+.1}°"), None);
+                }
             }
         });
     });
 
+    if skip_removal {
+        app.queue_command(AppCommand::SkipGlassesRemoval);
+    }
     if cancel_now {
         app.queue_command(AppCommand::CancelEnrollment);
     }
 }
 
 fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
-    let mut start_enroll: Option<Appearance> = None;
+    let mut start_enroll: Option<EnrollmentMode> = None;
     let mut remove_glasses = false;
     let mut trigger_delete_profile = false;
 
@@ -320,7 +361,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
-                        RichText::new("Enrolled Appearances")
+                        RichText::new("Face Profile")
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
@@ -329,15 +370,39 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                         .map(|ts| format!(" · enrolled unix {ts}"))
                         .unwrap_or_default();
                     ui.label(
-                        RichText::new(format!("{username}.bin · chmod 0600{created_note}"))
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
+                        RichText::new(format!(
+                            "{username}.bin · {total_count} vectors · chmod 0600{created_note}"
+                        ))
+                        .font(font_regular(11.5))
+                        .color(Palette::TEXT_SECONDARY),
                     );
                 });
             },
             |ui| {
-                mono_chip(ui, &format!("{total_count} vectors"), None);
+                let btn_label = if profile_exists {
+                    "Re-enroll Face"
+                } else {
+                    "Enroll Face"
+                };
+                if ui
+                    .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
+                        primary_button(ui, btn_label)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    start_enroll = Some(EnrollmentMode::AutoDetect);
+                }
             },
+        );
+
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Glasses are detected automatically — if worn, enrolls with glasses first then asks you to remove them.",
+            )
+            .font(font_regular(11.5))
+            .color(Palette::TEXT_SECONDARY),
         );
 
         ui.add_space(10.0);
@@ -358,7 +423,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                         let sub = if std_count > 0 {
                             format!("5 poses · {std_count} vectors enrolled")
                         } else {
-                            "Not enrolled yet — start 5-angle scan".to_string()
+                            "Not enrolled yet — click Enroll Face above".to_string()
                         };
                         ui.label(
                             RichText::new(sub)
@@ -369,15 +434,14 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 },
                 |ui| {
                     ui.horizontal(|ui| {
-                        let btn_text = if std_count > 0 { "Re-enroll" } else { "Enroll" };
                         if ui
                             .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
-                                small_primary_button(ui, btn_text)
+                                secondary_button(ui, "Scan Only")
                             })
                             .inner
                             .clicked()
                         {
-                            start_enroll = Some(Appearance::Standard);
+                            start_enroll = Some(EnrollmentMode::Single(Appearance::Standard));
                         }
                         if std_count > 0 {
                             status_pill(ui, "Enrolled", PillTone::Emerald, true);
@@ -389,7 +453,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
 
         ui.add_space(8.0);
 
-        // With Glasses appearance row
+        // With Glasses appearance row (optional)
         subtile_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             split_row(
@@ -398,15 +462,14 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(
-                            RichText::new("With Glasses")
+                            RichText::new("With Glasses (Optional)")
                                 .font(font_semibold(13.0))
                                 .color(Palette::TEXT_PRIMARY),
                         );
                         let sub = if glasses_count > 0 {
                             format!("5 poses · {glasses_count} vectors · Glare-resistant blink CNN")
                         } else {
-                            "Optional second pass for reliable recognition with eyeglasses"
-                                .to_string()
+                            "Auto-enrolled if wearing glasses during Enroll Face".to_string()
                         };
                         ui.label(
                             RichText::new(sub)
@@ -417,29 +480,33 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 },
                 |ui| {
                     ui.horizontal(|ui| {
-                        let btn_text = if glasses_count > 0 {
-                            "Re-enroll"
-                        } else {
-                            "Enroll Glasses"
-                        };
                         if ui
                             .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
-                                small_primary_button(ui, btn_text)
+                                secondary_button(
+                                    ui,
+                                    if glasses_count > 0 {
+                                        "Scan Only"
+                                    } else {
+                                        "Add Glasses"
+                                    },
+                                )
                             })
                             .inner
                             .clicked()
                         {
-                            start_enroll = Some(Appearance::WithGlasses);
+                            start_enroll = Some(EnrollmentMode::Single(Appearance::WithGlasses));
                         }
-                        if glasses_count > 0
-                            && ui
+                        if glasses_count > 0 {
+                            if ui
                                 .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
                                     secondary_button(ui, "Remove")
                                 })
                                 .inner
                                 .clicked()
-                        {
-                            remove_glasses = true;
+                            {
+                                remove_glasses = true;
+                            }
+                            status_pill(ui, "Enrolled", PillTone::Emerald, true);
                         }
                     });
                 },
@@ -488,8 +555,8 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         }
     });
 
-    if let Some(app_mode) = start_enroll {
-        app.queue_command(AppCommand::StartEnrollment(app_mode));
+    if let Some(enroll_mode) = start_enroll {
+        app.queue_command(AppCommand::StartEnrollment(enroll_mode));
     }
     if remove_glasses {
         app.queue_command(AppCommand::RemoveProfile { glasses_only: true });

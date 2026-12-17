@@ -95,25 +95,25 @@ impl From<PolicyArg> for AuthPolicy {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Enroll a user's face across 5 angles (Center, Up, Down, Left, Right) gated by a blink challenge.
+    /// Enroll a user's face across 5 angles (auto-detects glasses and chains removal -> standard).
     Enroll {
         /// Linux username to enroll.
         username: String,
 
-        /// Enroll (or update) the alternate 'with glasses' appearance and merge into the user's profile.
+        /// Explicitly enroll only the 'with glasses' appearance and merge into the user's profile.
         #[arg(long)]
         glasses: bool,
 
-        /// Do not interactively prompt to enroll a second 'with glasses' appearance after standard enrollment.
+        /// Explicitly enroll only the standard (no-glasses) appearance without auto-detect chaining.
         #[arg(long)]
         no_prompt: bool,
 
-        /// Embeddings captured per pose (default: 3, yielding 15 total across 5 poses).
+        /// Embeddings captured per pose (default: 3, yielding 15 total per pass).
         #[arg(long, default_value_t = 3)]
         frames_per_pose: usize,
 
-        /// Maximum enrollment duration in seconds per appearance before timing out.
-        #[arg(long, default_value_t = 90)]
+        /// Maximum enrollment duration in seconds before timing out.
+        #[arg(long, default_value_t = 120)]
         timeout_secs: u64,
 
         /// Skip MiniFASNet passive liveness check during State 0 framing (blink remains mandatory).

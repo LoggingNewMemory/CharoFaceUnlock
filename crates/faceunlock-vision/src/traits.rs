@@ -212,6 +212,87 @@ pub trait EyeStateClassifier {
     ) -> Result<EyeOpenProbabilities, VisionError>;
 }
 
+/// Validated eyeglasses presence assessment computed on an aligned `112x112` face.
+///
+/// Invariant: `probability` and component scores are finite values in `[0.0, 1.0]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassesAssessment {
+    probability: f32,
+    bridge_score: f32,
+    rim_score: f32,
+    temple_score: f32,
+}
+
+impl GlassesAssessment {
+    /// Constructs a validated [`GlassesAssessment`].
+    pub fn new(
+        probability: f32,
+        bridge_score: f32,
+        rim_score: f32,
+        temple_score: f32,
+    ) -> Result<Self, VisionError> {
+        for (name, val) in [
+            ("probability", probability),
+            ("bridge_score", bridge_score),
+            ("rim_score", rim_score),
+            ("temple_score", temple_score),
+        ] {
+            if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                return Err(VisionError::ModelIo(format!(
+                    "invalid glasses assessment value for {name}: {val}"
+                )));
+            }
+        }
+        Ok(Self {
+            probability,
+            bridge_score,
+            rim_score,
+            temple_score,
+        })
+    }
+
+    /// Convenience constructor for tests or external classifiers producing only a probability.
+    pub fn from_probability(probability: f32) -> Result<Self, VisionError> {
+        Self::new(probability, probability, probability, probability)
+    }
+
+    /// Overall eyeglasses presence probability in `[0.0, 1.0]`.
+    #[inline]
+    pub fn probability(&self) -> f32 {
+        self.probability
+    }
+
+    /// Normalized horizontal nose-bridge edge strength in `[0.0, 1.0]`.
+    #[inline]
+    pub fn bridge_score(&self) -> f32 {
+        self.bridge_score
+    }
+
+    /// Normalized bilateral under-eye lower rim strength in `[0.0, 1.0]`.
+    #[inline]
+    pub fn rim_score(&self) -> f32 {
+        self.rim_score
+    }
+
+    /// Normalized bilateral outer-temple rim strength in `[0.0, 1.0]`.
+    #[inline]
+    pub fn temple_score(&self) -> f32 {
+        self.temple_score
+    }
+
+    /// Returns `true` when `probability >= threshold`.
+    #[inline]
+    pub fn is_wearing_glasses(&self, threshold: f32) -> bool {
+        self.probability >= threshold
+    }
+}
+
+/// Abstraction over an eyeglasses detector operating on an aligned `112x112` ArcFace face canvas.
+pub trait GlassesDetector {
+    /// Estimates eyeglasses presence on an aligned `112x112` RGB face buffer.
+    fn assess_aligned(&mut self, aligned_face: &Frame) -> Result<GlassesAssessment, VisionError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

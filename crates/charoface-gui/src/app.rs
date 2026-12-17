@@ -23,7 +23,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use eframe::egui::{self, Color32, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-use faceunlock_core::{Appearance, AuthPolicy};
+use faceunlock_core::AuthPolicy;
+use faceunlock_vision::EnrollmentMode;
 
 use crate::camera_preview::{
     CameraMode, CameraPreviewController, EnrollmentHud, PreviewSample, list_v4l_devices,
@@ -52,7 +53,8 @@ pub enum AppCommand {
     TestLiveAuth,
     ToggleCameraPreview,
     SelectCameraDevice(PathBuf),
-    StartEnrollment(Appearance),
+    StartEnrollment(EnrollmentMode),
+    SkipGlassesRemoval,
     CancelEnrollment,
     RemoveProfile { glasses_only: bool },
     ApplyPamConfig,
@@ -196,11 +198,14 @@ impl CharoGuiApp {
                         self.camera.start_preview(ctx.clone());
                     }
                 }
-                AppCommand::StartEnrollment(appearance) => {
+                AppCommand::StartEnrollment(mode) => {
                     self.confirm_delete_profile = false;
                     self.active_page = NavPage::FaceProfiles;
                     self.status_banner = None;
-                    self.camera.start_enrollment(ctx.clone(), appearance);
+                    self.camera.start_enrollment(ctx.clone(), mode);
+                }
+                AppCommand::SkipGlassesRemoval => {
+                    self.camera.request_skip_glasses_removal();
                 }
                 AppCommand::CancelEnrollment => {
                     self.stop_camera_and_clear();
@@ -379,8 +384,8 @@ impl CharoGuiApp {
             }
         }
 
-        // Check if an in-app enrollment finished capturing all 5 poses and commit it via Polkit.
-        if let Some((appearance, entries)) = self.camera.take_completed_enrollment() {
+        // Check if an in-app enrollment finished capturing and commit all captured appearances via Polkit.
+        if let Some(entries) = self.camera.take_completed_enrollment() {
             self.latest_preview = None;
             self.latest_enroll_hud = None;
             self.preview_texture = None;
@@ -388,9 +393,8 @@ impl CharoGuiApp {
             self.status_banner = Some((
                 PillTone::Gold,
                 format!(
-                    "Captured {} '{}' embeddings — saving to profile via Polkit...",
+                    "Captured {} embeddings — saving to profile via Polkit...",
                     entries.len(),
-                    appearance
                 ),
             ));
             let backend = Arc::clone(&self.backend);
@@ -398,7 +402,7 @@ impl CharoGuiApp {
             let user = self.snapshot.profile.username.clone();
             let ctx_clone = ctx.clone();
             thread::spawn(move || {
-                let res = backend.commit_enrolled_appearance(&user, appearance, &entries);
+                let res = backend.commit_enrolled_entries(&user, &entries);
                 let _ = tx.send(ActionResult::CommandFeedback(res));
                 let snap = backend.collect_snapshot();
                 let _ = tx.send(ActionResult::Snapshot(Box::new(snap)));

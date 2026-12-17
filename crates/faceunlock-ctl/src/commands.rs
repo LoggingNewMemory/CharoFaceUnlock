@@ -26,10 +26,10 @@ use faceunlock_core::{
 };
 use faceunlock_vision::{
     AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, CameraConfig, EnrollmentConfig,
-    EnrollmentSession, EnrollmentStep, EyeBlinkConfig, EyeStateConfig, FaceMeshConfig,
-    FaceMeshDetector, FrameAuthOutcome, FrameSource, InferenceConfig, LivenessPolicy,
-    MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder, MrlEyeStateClassifier,
-    V4lCamera, YuNetConfig, YuNetDetector,
+    EnrollmentMode, EnrollmentSession, EnrollmentStep, EyeBlinkConfig, EyeStateConfig,
+    FaceMeshConfig, FaceMeshDetector, FrameAuthOutcome, FrameSource, InferenceConfig,
+    LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder,
+    MrlEyeStateClassifier, V4lCamera, YuNetConfig, YuNetDetector,
 };
 
 pub struct RuntimePaths<'a> {
@@ -63,35 +63,16 @@ pub fn run_enroll(
         camera.pixel_format()
     );
 
-    let first_appearance = if opts.glasses {
-        Appearance::WithGlasses
+    let mode = if opts.glasses {
+        EnrollmentMode::Single(Appearance::WithGlasses)
+    } else if opts.no_prompt {
+        EnrollmentMode::Single(Appearance::Standard)
     } else {
-        Appearance::Standard
+        EnrollmentMode::AutoDetect
     };
 
-    let entries = capture_appearance(paths, &mut camera, username, first_appearance, opts)?;
-    let mut profile =
-        save_or_merge_appearance(&store, paths.data_dir, username, first_appearance, entries)?;
-
-    // Motorola / Face ID style follow-up: offer to add an alternate glasses appearance right away.
-    if !opts.glasses
-        && !opts.no_prompt
-        && prompt_yes_no("Do you wear glasses? Enroll a 'with glasses' appearance now? [y/N]: ")
-    {
-        println!("Put on your glasses and press Enter when ready...");
-        let mut buf = String::new();
-        let _ = io::stdin().read_line(&mut buf);
-
-        let glasses_entries =
-            capture_appearance(paths, &mut camera, username, Appearance::WithGlasses, opts)?;
-        profile = save_or_merge_appearance(
-            &store,
-            paths.data_dir,
-            username,
-            Appearance::WithGlasses,
-            glasses_entries,
-        )?;
-    }
+    let entries = capture_enrollment(paths, &mut camera, username, mode, opts)?;
+    let profile = save_or_merge_entries(&store, paths.data_dir, username, entries)?;
 
     println!(
         "Profile summary for '{}': {} total embeddings (standard: {}, glasses: {}).",
@@ -103,11 +84,11 @@ pub fn run_enroll(
     Ok(())
 }
 
-fn capture_appearance(
+fn capture_enrollment(
     paths: &RuntimePaths<'_>,
     camera: &mut V4lCamera,
     username: &str,
-    appearance: Appearance,
+    mode: EnrollmentMode,
     opts: &EnrollOptions,
 ) -> Result<Vec<EnrolledEmbedding>, Box<dyn std::error::Error>> {
     let detector =
@@ -134,17 +115,18 @@ fn capture_appearance(
         MobileFaceNetConfig::default(),
     )?;
 
-    let label = match appearance {
-        Appearance::Standard => "WITHOUT glasses (standard)",
-        Appearance::WithGlasses => "WITH glasses",
+    let mode_label = match mode {
+        EnrollmentMode::AutoDetect => "auto-detect glasses",
+        EnrollmentMode::Single(Appearance::Standard) => "WITHOUT glasses (standard)",
+        EnrollmentMode::Single(Appearance::WithGlasses) => "WITH glasses",
     };
-    println!("\nStarting enrollment for '{username}' [{label}]:");
+    println!("\nStarting enrollment for '{username}' [{mode_label}]:");
     println!("  [1/3] Center your face in front of the camera...");
 
     let config = EnrollmentConfig {
         require_passive_liveness: !opts.no_passive_liveness,
         frames_per_pose: opts.frames_per_pose.max(1),
-        appearance,
+        mode,
         blink: EyeBlinkConfig::default(),
         ..EnrollmentConfig::default()
     };
@@ -153,7 +135,8 @@ fn capture_appearance(
 
     let deadline = Instant::now() + Duration::from_secs(opts.timeout_secs.max(5));
     let mut framing_announced = false;
-    let mut active_pose: Option<PoseTarget> = None;
+    let mut removal_announced = false;
+    let mut active_pose: Option<(Appearance, PoseTarget)> = None;
 
     loop {
         if Instant::now() > deadline {
@@ -193,19 +176,42 @@ fn capture_appearance(
             EnrollmentStep::FramingProgress {
                 stable_frames,
                 required,
+                glasses_detected,
+                glasses_probability,
                 ..
             } => {
+                let glasses_note = if mode == EnrollmentMode::AutoDetect {
+                    format!(
+                        " | glasses={:.0}% ({})",
+                        glasses_probability * 100.0,
+                        if glasses_detected { "detected" } else { "none" }
+                    )
+                } else {
+                    String::new()
+                };
                 print_status(&format!(
-                    "Hold still... framing & liveness ({stable_frames}/{required})"
+                    "Hold still... framing & liveness ({stable_frames}/{required}){glasses_note}"
                 ));
                 if stable_frames >= required && !framing_announced {
                     framing_announced = true;
                     clear_status_line();
-                    println!("  [OK] Framing & liveness passed.");
+                    if mode == EnrollmentMode::AutoDetect {
+                        if glasses_detected {
+                            println!(
+                                "  [OK] Framing & liveness passed — glasses detected (2-step flow: glasses -> remove -> standard)."
+                            );
+                        } else {
+                            println!(
+                                "  [OK] Framing & liveness passed — no glasses detected (1-step standard scan)."
+                            );
+                        }
+                    } else {
+                        println!("  [OK] Framing & liveness passed.");
+                    }
                     println!("  [2/3] Please BLINK naturally once to confirm liveness...");
                 }
             }
-            EnrollmentStep::BlinkProgress { blink } => {
+            EnrollmentStep::BlinkProgress { blink, .. } => {
                 print_status(&format!(
                     "Blink naturally (Eye Open L={:.0}% R={:.0}% {:?})",
                     blink.prob_open_left * 100.0,
@@ -213,24 +219,30 @@ fn capture_appearance(
                     blink.state
                 ));
             }
-            EnrollmentStep::BlinkVerified => {
+            EnrollmentStep::BlinkVerified {
+                appearance,
+                two_step,
+            } => {
                 clear_status_line();
                 println!("  [OK] Blink verified!");
-                println!("  [3/3] 5-angle capture starting...");
+                let step_note = if two_step { " (Step 1 of 2)" } else { "" };
+                println!("  [3/3] 5-angle capture starting for '{appearance}'{step_note}...");
             }
             EnrollmentStep::PoseGuide {
+                appearance,
                 target,
                 current,
                 captured,
                 required,
                 pose_index,
                 total_poses,
+                ..
             } => {
-                if active_pose != Some(target) {
-                    active_pose = Some(target);
+                if active_pose != Some((appearance, target)) {
+                    active_pose = Some((appearance, target));
                     clear_status_line();
                     println!(
-                        "  -> Pose {}/{}: {}",
+                        "  -> [{appearance}] Pose {}/{}: {}",
                         pose_index + 1,
                         total_poses,
                         target.prompt()
@@ -257,12 +269,39 @@ fn capture_appearance(
                     println!("  [OK] {:?} captured ({captured}/{required}).", target);
                 }
             }
-            EnrollmentStep::Completed { entries } => {
+            EnrollmentStep::AwaitGlassesRemoval {
+                glasses_probability,
+                clear_frames,
+                required,
+            } => {
+                if !removal_announced {
+                    removal_announced = true;
+                    clear_status_line();
+                    println!("\n  [OK] With-glasses pass complete!");
+                    println!(
+                        "  -> Please TAKE OFF your glasses and look at the camera — standard enrollment will continue automatically..."
+                    );
+                }
+                print_status(&format!(
+                    "Waiting for glasses removal ({clear_frames}/{required}, glasses={:.0}%)",
+                    glasses_probability * 100.0
+                ));
+            }
+            EnrollmentStep::DifferentPersonDuringTransition { similarity } => {
+                print_status(&format!(
+                    "Face mismatch during transition (sim={similarity:.2}) — please stay in front of the camera"
+                ));
+            }
+            EnrollmentStep::GlassesRemovalVerified => {
                 clear_status_line();
                 println!(
-                    "  [DONE] Captured {} embeddings for '{appearance}'.",
-                    entries.len()
+                    "  [OK] Glasses removed! Continuing automatically with Step 2 of 2 (standard)..."
                 );
+                active_pose = None;
+            }
+            EnrollmentStep::Completed { entries } => {
+                clear_status_line();
+                println!("  [DONE] Captured {} embeddings total.", entries.len());
                 return Ok(entries);
             }
         }
@@ -277,15 +316,70 @@ pub fn run_import_appearance(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bytes = std::fs::read(from)?;
     let entries = faceunlock_core::decode_enrolled_batch(&bytes)?;
-    let appearance = if glasses {
-        Appearance::WithGlasses
-    } else {
-        Appearance::Standard
-    };
     let store = BinaryFileProfileStore::new(data_dir);
-    let _ = save_or_merge_appearance(&store, data_dir, username, appearance, entries)?;
+    if glasses {
+        let _ =
+            save_or_merge_appearance(&store, data_dir, username, Appearance::WithGlasses, entries)?;
+    } else {
+        let _ = save_or_merge_entries(&store, data_dir, username, entries)?;
+    }
     let _ = std::fs::remove_file(from);
     Ok(())
+}
+
+fn save_or_merge_entries(
+    store: &BinaryFileProfileStore,
+    data_dir: &Path,
+    username: &str,
+    entries: Vec<EnrolledEmbedding>,
+) -> Result<UserProfile, Box<dyn std::error::Error>> {
+    let mut standard = Vec::new();
+    let mut glasses = Vec::new();
+    for entry in entries {
+        match entry.appearance() {
+            Appearance::Standard => standard.push(entry),
+            Appearance::WithGlasses => glasses.push(entry),
+        }
+    }
+
+    let mut profile = match store.load(username) {
+        Ok(existing) => existing,
+        Err(_) => {
+            let seed = if !standard.is_empty() {
+                standard.clone()
+            } else {
+                glasses.clone()
+            };
+            UserProfile::new(username, seed)?
+        }
+    };
+
+    if !standard.is_empty() {
+        profile.upsert_appearance(Appearance::Standard, standard)?;
+    }
+    if !glasses.is_empty() {
+        profile.upsert_appearance(Appearance::WithGlasses, glasses)?;
+    }
+
+    let saved_path = match store.save(&profile) {
+        Ok(path) => path,
+        Err(err) => {
+            return Err(format!(
+                "{err}\nHint: run with `sudo` for {} or pass `--data-dir ./local_users` for local testing.",
+                data_dir.display()
+            )
+            .into());
+        }
+    };
+    println!(
+        "Saved profile for '{}' ({} embeddings total: standard={}, glasses={}) to {} (mode 0600).",
+        username,
+        profile.entries().len(),
+        profile.count_for_appearance(Appearance::Standard),
+        profile.count_for_appearance(Appearance::WithGlasses),
+        saved_path.display()
+    );
+    Ok(profile)
 }
 
 fn save_or_merge_appearance(
@@ -530,16 +624,6 @@ pub fn run_remove(
         println!("Removed 'with glasses' appearance (no remaining embeddings; profile deleted).");
     }
     Ok(())
-}
-
-fn prompt_yes_no(prompt: &str) -> bool {
-    print!("{prompt}");
-    let _ = io::stdout().flush();
-    let mut answer = String::new();
-    if io::stdin().read_line(&mut answer).is_err() {
-        return false;
-    }
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 fn print_status(msg: &str) {

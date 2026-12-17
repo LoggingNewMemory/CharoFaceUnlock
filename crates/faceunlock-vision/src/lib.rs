@@ -22,6 +22,7 @@ pub mod error;
 pub mod eye_state;
 pub mod facemesh;
 pub mod frame;
+pub mod glasses;
 pub mod liveness;
 pub mod pipeline;
 pub mod pipewire_camera;
@@ -37,7 +38,9 @@ pub use blink::{
     EyeBlinkState, EyeBlinkVerifier, PASSIVE_EYES_OPEN_THRESHOLD,
 };
 pub use camera::{CameraConfig, CapturedFrame, V4lCamera};
-pub use enrollment::{EnrollmentConfig, EnrollmentSession, EnrollmentStage, EnrollmentStep};
+pub use enrollment::{
+    EnrollmentConfig, EnrollmentMode, EnrollmentSession, EnrollmentStage, EnrollmentStep,
+};
 pub use error::VisionError;
 pub use eye_state::{
     EYE_CROP_SIZE_112, EYE_STATE_INPUT_SIZE, EyeStateConfig, MrlEyeStateClassifier,
@@ -46,6 +49,10 @@ pub use facemesh::{
     FACEMESH_DEFAULT_MARGIN, FACEMESH_INPUT_SIZE, FaceMeshConfig, FaceMeshDetector,
 };
 pub use frame::Frame;
+pub use glasses::{
+    AlignedGlassesDetector, DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD,
+    GlassesDetectorConfig,
+};
 pub use liveness::{
     MINIFASNET_INPUT_SIZE, MINIFASNET_V1SE_SCALE, MINIFASNET_V2_SCALE, MiniFasNetConfig,
     MiniFasNetEnsemble, MiniFasNetModel,
@@ -63,6 +70,6 @@ pub use temporal::{
 };
 pub use traits::{
     EyeOpenProbabilities, EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource,
-    LandmarkDetector, LivenessDetector, LivenessScore,
+    GlassesAssessment, GlassesDetector, LandmarkDetector, LivenessDetector, LivenessScore,
 };
 pub use yunet::{YuNetConfig, YuNetDetector};

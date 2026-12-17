@@ -100,10 +100,9 @@ pub trait SystemBackend: Send + Sync {
         services: &[String],
     ) -> Result<String, String>;
     fn remove_all_pam(&self) -> Result<String, String>;
-    fn commit_enrolled_appearance(
+    fn commit_enrolled_entries(
         &self,
         username: &str,
-        appearance: Appearance,
         entries: &[EnrolledEmbedding],
     ) -> Result<String, String>;
     fn remove_profile(&self, username: &str, glasses_only: bool) -> Result<String, String>;
@@ -470,10 +469,9 @@ impl SystemBackend for LinuxSystemBackend {
         }
     }
 
-    fn commit_enrolled_appearance(
+    fn commit_enrolled_entries(
         &self,
         username: &str,
-        appearance: Appearance,
         entries: &[EnrolledEmbedding],
     ) -> Result<String, String> {
         let payload =
@@ -496,27 +494,36 @@ impl SystemBackend for LinuxSystemBackend {
                 .map_err(|e| format!("Failed to write temp batch: {e}"))?;
         }
 
-        let mut cmd = Command::new("pkexec");
-        cmd.arg(&self.ctl_binary)
+        let out = Command::new("pkexec")
+            .arg(&self.ctl_binary)
             .arg("import-appearance")
             .arg(username)
             .arg("--from")
-            .arg(&tmp_path);
-        if appearance == Appearance::WithGlasses {
-            cmd.arg("--glasses");
-        }
-
-        let out = cmd
+            .arg(&tmp_path)
             .output()
             .map_err(|e| format!("Failed to invoke pkexec faceunlock-ctl: {e}"))?;
         let _ = fs::remove_file(&tmp_path);
 
         if out.status.success() {
-            Ok(format!(
-                "Saved {} '{}' embeddings for '{username}'.",
-                entries.len(),
-                appearance
-            ))
+            let std_n = entries
+                .iter()
+                .filter(|e| e.appearance() == Appearance::Standard)
+                .count();
+            let glass_n = entries
+                .iter()
+                .filter(|e| e.appearance() == Appearance::WithGlasses)
+                .count();
+            let summary = match (std_n > 0, glass_n > 0) {
+                (true, true) => format!(
+                    "Saved {} embeddings for '{username}' ({std_n} standard + {glass_n} with glasses).",
+                    entries.len()
+                ),
+                (false, true) => {
+                    format!("Saved {glass_n} 'with glasses' embeddings for '{username}'.")
+                }
+                _ => format!("Saved {std_n} standard embeddings for '{username}'."),
+            };
+            Ok(summary)
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if stderr.is_empty() {

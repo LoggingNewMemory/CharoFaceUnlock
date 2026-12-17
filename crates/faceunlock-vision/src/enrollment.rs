@@ -16,15 +16,33 @@
 
 use std::time::{Duration, Instant};
 
-use faceunlock_core::{Appearance, EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget};
+use faceunlock_core::{
+    Appearance, Embedding, EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget,
+};
 
 use crate::blink::{EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier};
 use crate::error::VisionError;
 use crate::frame::Frame;
+use crate::glasses::{
+    AlignedGlassesDetector, DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD,
+};
 use crate::traits::{
-    EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource, LandmarkDetector,
+    EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource, GlassesDetector, LandmarkDetector,
     LivenessDetector, LivenessScore,
 };
+
+/// Controls whether enrollment runs a single explicit appearance pass or automatically
+/// detects eyeglasses and chains `WithGlasses -> remove glasses -> Standard`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnrollmentMode {
+    /// Detect automatically during framing:
+    /// - If eyeglasses are detected: enroll `WithGlasses`, prompt removal, and automatically
+    ///   continue enrolling `Standard` without requiring a second blink or button press.
+    /// - If no eyeglasses are detected: enroll `Standard` once and complete immediately.
+    AutoDetect,
+    /// Explicitly enroll only a single specified appearance (`Standard` or `WithGlasses`).
+    Single(Appearance),
+}
 
 /// Configuration for the multi-stage enrollment workflow.
 #[derive(Debug, Clone, Copy)]
@@ -35,18 +53,30 @@ pub struct EnrollmentConfig {
     pub require_passive_liveness: bool,
     /// Minimum MiniFASNet ensemble `Real` probability during enrollment (default `0.90`).
     pub min_liveness_real: f32,
-    /// Consecutive centered & live framing frames required before starting blink check (default `3`).
+    /// Consecutive centered & live framing frames required before starting blink check (default `4`).
     pub framing_stable_frames: usize,
     /// Max normalized distance of face center from frame center (default `0.25`, i.e. middle 50%).
     pub max_center_offset_ratio: f32,
     /// Minimum face box height relative to frame height so face is close enough (default `0.18`).
     pub min_face_height_ratio: f32,
-    /// Number of embeddings captured per spatial pose (default `3`, yielding 15 total across 5 poses).
+    /// Number of embeddings captured per spatial pose (default `3`, yielding 15 total per pass).
     pub frames_per_pose: usize,
     /// Minimum delay between consecutive embedding captures for the same pose (default `250ms`).
     pub min_sample_interval: Duration,
-    /// Appearance tag applied to all embeddings captured in this session (`Standard` or `WithGlasses`).
-    pub appearance: Appearance,
+    /// Automatic glasses-detection or explicit single-appearance enrollment mode.
+    pub mode: EnrollmentMode,
+    /// Glasses probability threshold at/above which the user is classified as wearing glasses.
+    pub glasses_detect_threshold: f32,
+    /// Glasses probability threshold at/below which glasses are confirmed removed (hysteresis).
+    pub glasses_removed_threshold: f32,
+    /// Relative probability drop from the Pass 1 glasses baseline that also confirms removal
+    /// (handles thin wire / rimless glasses cleanly).
+    pub glasses_removal_drop: f32,
+    /// Consecutive glasses-off frames required before Pass 2 (`Standard`) starts automatically.
+    pub glasses_removal_frames: usize,
+    /// Minimum cosine similarity against Pass 1 center embeddings when confirming removal so
+    /// a different person cannot hijack the second pass.
+    pub same_person_min_similarity: f32,
     /// Hysteresis eye-state blink verifier configuration used in State 1.
     pub blink: EyeBlinkConfig,
 }
@@ -57,12 +87,17 @@ impl Default for EnrollmentConfig {
             min_luminance: 40.0,
             require_passive_liveness: true,
             min_liveness_real: 0.90,
-            framing_stable_frames: 3,
+            framing_stable_frames: 4,
             max_center_offset_ratio: 0.25,
             min_face_height_ratio: 0.18,
             frames_per_pose: 3,
             min_sample_interval: Duration::from_millis(250),
-            appearance: Appearance::Standard,
+            mode: EnrollmentMode::AutoDetect,
+            glasses_detect_threshold: DEFAULT_GLASSES_DETECT_THRESHOLD,
+            glasses_removed_threshold: DEFAULT_GLASSES_REMOVED_THRESHOLD,
+            glasses_removal_drop: 0.18,
+            glasses_removal_frames: 5,
+            same_person_min_similarity: 0.55,
             blink: EyeBlinkConfig::default(),
         }
     }
@@ -71,17 +106,20 @@ impl Default for EnrollmentConfig {
 /// Active stage of the enrollment state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnrollmentStage {
-    /// State 0: Single centered face passing passive anti-spoofing.
+    /// State 0: Single centered face passing passive anti-spoofing (and optional glasses detection).
     FramingAndLiveness,
-    /// State 1: Mandatory symmetrical EAR blink verification.
+    /// State 1: Mandatory eye-state blink verification (performed once per enrollment).
     BlinkVerification,
     /// State 2: Sequential 5-angle embedding capture (Center, Up, Down, Left, Right).
     PoseCapture {
+        appearance: Appearance,
         pose: PoseTarget,
         pose_index: usize,
         captured_for_pose: usize,
     },
-    /// State 3: All 5 angles captured and ready for profile persistence.
+    /// State 3 (AutoDetect with glasses only): Waiting for user to take off glasses to auto-continue.
+    AwaitGlassesRemoval { clear_frames: usize },
+    /// State 4: All required passes captured and ready for profile persistence.
     Complete,
 }
 
@@ -109,12 +147,21 @@ pub enum EnrollmentStep {
         stable_frames: usize,
         required: usize,
         liveness: Option<LivenessScore>,
+        glasses_probability: f32,
+        glasses_detected: bool,
     },
     BlinkProgress {
         blink: EyeBlinkObservation,
+        appearance: Appearance,
+        two_step: bool,
     },
-    BlinkVerified,
+    BlinkVerified {
+        appearance: Appearance,
+        two_step: bool,
+    },
     PoseGuide {
+        appearance: Appearance,
+        two_step: bool,
         target: PoseTarget,
         current: HeadPose,
         captured: usize,
@@ -123,6 +170,8 @@ pub enum EnrollmentStep {
         total_poses: usize,
     },
     PoseSampleCaptured {
+        appearance: Appearance,
+        two_step: bool,
         target: PoseTarget,
         current: HeadPose,
         captured: usize,
@@ -130,28 +179,49 @@ pub enum EnrollmentStep {
         pose_index: usize,
         total_poses: usize,
     },
+    /// Glasses pass finished; prompt the user to take off their glasses so the standard
+    /// pass can continue automatically.
+    AwaitGlassesRemoval {
+        glasses_probability: f32,
+        clear_frames: usize,
+        required: usize,
+    },
+    /// Another face appeared while waiting for glasses removal; identity check held back Pass 2.
+    DifferentPersonDuringTransition {
+        similarity: f32,
+    },
+    /// Glasses removal confirmed for the same user; Pass 2 (`Standard`) is starting automatically.
+    GlassesRemovalVerified,
     Completed {
         entries: Vec<EnrolledEmbedding>,
     },
 }
 
 /// Stateful enrollment engine composing detection, anti-spoofing, FaceMesh head-pose
-/// landmarks, batched eye-state CNN blink verification, and identity embedding extraction.
-pub struct EnrollmentSession<D, L, M, C, E> {
+/// landmarks, batched eye-state CNN blink verification, eyeglasses detection, and
+/// identity embedding extraction.
+pub struct EnrollmentSession<D, L, M, C, E, G = AlignedGlassesDetector> {
     detector: D,
     liveness: Option<L>,
     landmarks: M,
     eye_state: C,
     embedder: E,
+    glasses: G,
     blink: EyeBlinkVerifier,
     config: EnrollmentConfig,
     stage: EnrollmentStage,
     framing_streak: usize,
+    glasses_prob_sum: f32,
+    glasses_prob_count: usize,
+    glasses_baseline_prob: f32,
+    active_appearance: Appearance,
+    will_chain_standard: bool,
+    pass1_center_embeddings: Vec<Embedding>,
     last_capture_at: Option<Instant>,
     entries: Vec<EnrolledEmbedding>,
 }
 
-impl<D, L, M, C, E> EnrollmentSession<D, L, M, C, E>
+impl<D, L, M, C, E> EnrollmentSession<D, L, M, C, E, AlignedGlassesDetector>
 where
     D: FaceDetector,
     L: LivenessDetector,
@@ -159,6 +229,7 @@ where
     C: EyeStateClassifier,
     E: FaceEmbedder,
 {
+    /// Creates an enrollment session using the default pure-Rust [`AlignedGlassesDetector`].
     pub fn new(
         detector: D,
         liveness: Option<L>,
@@ -167,18 +238,60 @@ where
         embedder: E,
         config: EnrollmentConfig,
     ) -> Self {
+        Self::with_glasses_detector(
+            detector,
+            liveness,
+            landmarks,
+            eye_state,
+            embedder,
+            AlignedGlassesDetector::default(),
+            config,
+        )
+    }
+}
+
+impl<D, L, M, C, E, G> EnrollmentSession<D, L, M, C, E, G>
+where
+    D: FaceDetector,
+    L: LivenessDetector,
+    M: LandmarkDetector,
+    C: EyeStateClassifier,
+    E: FaceEmbedder,
+    G: GlassesDetector,
+{
+    /// Creates an enrollment session with an injected [`GlassesDetector`] implementation.
+    pub fn with_glasses_detector(
+        detector: D,
+        liveness: Option<L>,
+        landmarks: M,
+        eye_state: C,
+        embedder: E,
+        glasses: G,
+        config: EnrollmentConfig,
+    ) -> Self {
         let blink = EyeBlinkVerifier::new(config.blink);
-        let capacity = PoseTarget::ALL.len() * config.frames_per_pose.max(1);
+        let initial_appearance = match config.mode {
+            EnrollmentMode::AutoDetect => Appearance::Standard,
+            EnrollmentMode::Single(app) => app,
+        };
+        let capacity = PoseTarget::ALL.len() * config.frames_per_pose.max(1) * 2;
         Self {
             detector,
             liveness,
             landmarks,
             eye_state,
             embedder,
+            glasses,
             blink,
             config,
             stage: EnrollmentStage::FramingAndLiveness,
             framing_streak: 0,
+            glasses_prob_sum: 0.0,
+            glasses_prob_count: 0,
+            glasses_baseline_prob: 0.0,
+            active_appearance: initial_appearance,
+            will_chain_standard: false,
+            pass1_center_embeddings: Vec::new(),
             last_capture_at: None,
             entries: Vec::with_capacity(capacity),
         }
@@ -187,6 +300,29 @@ where
     #[inline]
     pub fn stage(&self) -> EnrollmentStage {
         self.stage
+    }
+
+    #[inline]
+    pub fn active_appearance(&self) -> Appearance {
+        self.active_appearance
+    }
+
+    #[inline]
+    pub fn is_two_step_glasses_flow(&self) -> bool {
+        self.will_chain_standard
+    }
+
+    /// Allows the caller (GUI skip button or CLI keypress) to finish immediately during
+    /// [`EnrollmentStage::AwaitGlassesRemoval`] and keep the already-captured `WithGlasses` pass.
+    pub fn skip_glasses_removal(&mut self) -> Option<Vec<EnrolledEmbedding>> {
+        if matches!(self.stage, EnrollmentStage::AwaitGlassesRemoval { .. })
+            && !self.entries.is_empty()
+        {
+            self.stage = EnrollmentStage::Complete;
+            Some(self.entries.clone())
+        } else {
+            None
+        }
     }
 
     /// Processes a single RGB [`Frame`] at timestamp `now` and returns interactive guidance.
@@ -203,17 +339,17 @@ where
 
         let luminance = frame.mean_luminance();
         if luminance < self.config.min_luminance {
-            self.framing_streak = 0;
+            self.reset_transient_streaks();
             return Ok(EnrollmentStep::LowLight { luminance });
         }
 
         let detections = self.detector.detect(frame)?;
         if detections.is_empty() {
-            self.framing_streak = 0;
+            self.reset_transient_streaks();
             return Ok(EnrollmentStep::NoFace);
         }
         if detections.len() > 1 {
-            self.framing_streak = 0;
+            self.reset_transient_streaks();
             return Ok(EnrollmentStep::MultipleFaces {
                 count: detections.len(),
             });
@@ -224,10 +360,22 @@ where
             EnrollmentStage::FramingAndLiveness => self.step_framing(frame, &face),
             EnrollmentStage::BlinkVerification => self.step_blink(frame, &face, now),
             EnrollmentStage::PoseCapture {
+                appearance,
                 pose,
                 pose_index,
                 captured_for_pose,
-            } => self.step_pose(frame, &face, pose, pose_index, captured_for_pose, now),
+            } => self.step_pose(
+                frame,
+                &face,
+                appearance,
+                pose,
+                pose_index,
+                captured_for_pose,
+                now,
+            ),
+            EnrollmentStage::AwaitGlassesRemoval { clear_frames } => {
+                self.step_await_glasses_removal(frame, &face, clear_frames)
+            }
             EnrollmentStage::Complete => Ok(EnrollmentStep::Completed {
                 entries: self.entries.clone(),
             }),
@@ -243,18 +391,26 @@ where
         self.process_frame(&frame, Instant::now())
     }
 
-    fn step_framing(
-        &mut self,
+    fn reset_transient_streaks(&mut self) {
+        self.framing_streak = 0;
+        self.glasses_prob_sum = 0.0;
+        self.glasses_prob_count = 0;
+        if let EnrollmentStage::AwaitGlassesRemoval { clear_frames } = &mut self.stage {
+            *clear_frames = 0;
+        }
+    }
+
+    fn check_framing_geometry(
+        &self,
         frame: &Frame,
         face: &FaceDetection,
-    ) -> Result<EnrollmentStep, VisionError> {
+    ) -> Option<EnrollmentStep> {
         let fw = frame.width() as f32;
         let fh = frame.height() as f32;
 
         let height_ratio = face.bbox.height / fh;
         if height_ratio < self.config.min_face_height_ratio {
-            self.framing_streak = 0;
-            return Ok(EnrollmentStep::FaceTooSmall { height_ratio });
+            return Some(EnrollmentStep::FaceTooSmall { height_ratio });
         }
 
         let center = face.bbox.center();
@@ -263,11 +419,22 @@ where
         if offset_x_ratio.abs() > self.config.max_center_offset_ratio
             || offset_y_ratio.abs() > self.config.max_center_offset_ratio
         {
-            self.framing_streak = 0;
-            return Ok(EnrollmentStep::FaceNotCentered {
+            return Some(EnrollmentStep::FaceNotCentered {
                 offset_x_ratio,
                 offset_y_ratio,
             });
+        }
+        None
+    }
+
+    fn step_framing(
+        &mut self,
+        frame: &Frame,
+        face: &FaceDetection,
+    ) -> Result<EnrollmentStep, VisionError> {
+        if let Some(geo_step) = self.check_framing_geometry(frame, face) {
+            self.reset_transient_streaks();
+            return Ok(geo_step);
         }
 
         let mut passive_score = None;
@@ -276,15 +443,49 @@ where
         {
             let score = liveness.assess(frame, &face.bbox)?;
             if !score.is_live(self.config.min_liveness_real) {
-                self.framing_streak = 0;
+                self.reset_transient_streaks();
                 return Ok(EnrollmentStep::SpoofRejected { liveness: score });
             }
             passive_score = Some(score);
         }
 
+        let aligned = frame.align_face_112(face)?;
+        let glasses_prob = match self.config.mode {
+            EnrollmentMode::AutoDetect => {
+                let assessment = self.glasses.assess_aligned(&aligned)?;
+                self.glasses_prob_sum += assessment.probability();
+                self.glasses_prob_count += 1;
+                self.glasses_prob_sum / self.glasses_prob_count as f32
+            }
+            EnrollmentMode::Single(Appearance::WithGlasses) => 1.0,
+            EnrollmentMode::Single(Appearance::Standard) => 0.0,
+        };
+
         self.framing_streak += 1;
         let required = self.config.framing_stable_frames.max(1);
+        let glasses_detected = match self.config.mode {
+            EnrollmentMode::AutoDetect => glasses_prob >= self.config.glasses_detect_threshold,
+            EnrollmentMode::Single(Appearance::WithGlasses) => true,
+            EnrollmentMode::Single(Appearance::Standard) => false,
+        };
+
         if self.framing_streak >= required {
+            match self.config.mode {
+                EnrollmentMode::AutoDetect => {
+                    self.glasses_baseline_prob = glasses_prob;
+                    if glasses_detected {
+                        self.active_appearance = Appearance::WithGlasses;
+                        self.will_chain_standard = true;
+                    } else {
+                        self.active_appearance = Appearance::Standard;
+                        self.will_chain_standard = false;
+                    }
+                }
+                EnrollmentMode::Single(app) => {
+                    self.active_appearance = app;
+                    self.will_chain_standard = false;
+                }
+            }
             self.blink.reset();
             self.stage = EnrollmentStage::BlinkVerification;
         }
@@ -293,6 +494,8 @@ where
             stable_frames: self.framing_streak,
             required,
             liveness: passive_score,
+            glasses_probability: glasses_prob,
+            glasses_detected,
         })
     }
 
@@ -307,20 +510,30 @@ where
         let obs = self.blink.update(probs, face.landmarks.nose, now);
         if obs.state.is_verified() {
             self.stage = EnrollmentStage::PoseCapture {
+                appearance: self.active_appearance,
                 pose: PoseTarget::ALL[0],
                 pose_index: 0,
                 captured_for_pose: 0,
             };
             self.last_capture_at = None;
-            return Ok(EnrollmentStep::BlinkVerified);
+            return Ok(EnrollmentStep::BlinkVerified {
+                appearance: self.active_appearance,
+                two_step: self.will_chain_standard,
+            });
         }
-        Ok(EnrollmentStep::BlinkProgress { blink: obs })
+        Ok(EnrollmentStep::BlinkProgress {
+            blink: obs,
+            appearance: self.active_appearance,
+            two_step: self.will_chain_standard,
+        })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step_pose(
         &mut self,
         frame: &Frame,
         face: &FaceDetection,
+        appearance: Appearance,
         target: PoseTarget,
         pose_index: usize,
         captured_for_pose: usize,
@@ -337,6 +550,8 @@ where
 
         if !target.matches(current) || !interval_ok {
             return Ok(EnrollmentStep::PoseGuide {
+                appearance,
+                two_step: self.will_chain_standard,
                 target,
                 current,
                 captured: captured_for_pose,
@@ -346,13 +561,23 @@ where
             });
         }
 
-        // Capture L2-normalized 512-d embedding tagged with pose & appearance.
+        // Capture L2-normalized 512-d embedding tagged with pose & active appearance.
         let aligned = frame.align_face_112(face)?;
         let embedding = self.embedder.extract(&aligned)?;
+
+        if self.will_chain_standard
+            && appearance == Appearance::WithGlasses
+            && target == PoseTarget::Center
+        {
+            self.pass1_center_embeddings.push(embedding.clone());
+            if let Ok(assessment) = self.glasses.assess_aligned(&aligned) {
+                self.glasses_baseline_prob =
+                    0.5 * self.glasses_baseline_prob + 0.5 * assessment.probability();
+            }
+        }
+
         self.entries.push(EnrolledEmbedding::with_appearance(
-            target,
-            self.config.appearance,
-            embedding,
+            target, appearance, embedding,
         ));
         self.last_capture_at = Some(now);
 
@@ -360,12 +585,23 @@ where
         if next_captured >= required {
             let next_pose_index = pose_index + 1;
             if next_pose_index >= total_poses {
+                if self.will_chain_standard && appearance == Appearance::WithGlasses {
+                    self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
+                    self.last_capture_at = None;
+                    return Ok(EnrollmentStep::AwaitGlassesRemoval {
+                        glasses_probability: self.glasses_baseline_prob,
+                        clear_frames: 0,
+                        required: self.config.glasses_removal_frames.max(1),
+                    });
+                }
+
                 self.stage = EnrollmentStage::Complete;
                 return Ok(EnrollmentStep::Completed {
                     entries: self.entries.clone(),
                 });
             }
             self.stage = EnrollmentStage::PoseCapture {
+                appearance,
                 pose: PoseTarget::ALL[next_pose_index],
                 pose_index: next_pose_index,
                 captured_for_pose: 0,
@@ -373,6 +609,7 @@ where
             self.last_capture_at = None;
         } else {
             self.stage = EnrollmentStage::PoseCapture {
+                appearance,
                 pose: target,
                 pose_index,
                 captured_for_pose: next_captured,
@@ -380,6 +617,8 @@ where
         }
 
         Ok(EnrollmentStep::PoseSampleCaptured {
+            appearance,
+            two_step: self.will_chain_standard,
             target,
             current,
             captured: next_captured,
@@ -388,11 +627,90 @@ where
             total_poses,
         })
     }
+
+    fn step_await_glasses_removal(
+        &mut self,
+        frame: &Frame,
+        face: &FaceDetection,
+        clear_frames: usize,
+    ) -> Result<EnrollmentStep, VisionError> {
+        if let Some(geo_step) = self.check_framing_geometry(frame, face) {
+            self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
+            return Ok(geo_step);
+        }
+
+        if self.config.require_passive_liveness
+            && let Some(ref mut liveness) = self.liveness
+        {
+            let score = liveness.assess(frame, &face.bbox)?;
+            if !score.is_live(self.config.min_liveness_real) {
+                self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
+                return Ok(EnrollmentStep::SpoofRejected { liveness: score });
+            }
+        }
+
+        let aligned = frame.align_face_112(face)?;
+        let assessment = self.glasses.assess_aligned(&aligned)?;
+        let prob = assessment.probability();
+        let required = self.config.glasses_removal_frames.max(1);
+
+        let removed_by_threshold = prob <= self.config.glasses_removed_threshold;
+        let removed_by_drop = prob < self.config.glasses_detect_threshold
+            && (self.glasses_baseline_prob - prob) >= self.config.glasses_removal_drop;
+
+        if !(removed_by_threshold || removed_by_drop) {
+            self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
+            return Ok(EnrollmentStep::AwaitGlassesRemoval {
+                glasses_probability: prob,
+                clear_frames: 0,
+                required,
+            });
+        }
+
+        // Verify the bare face still belongs to the same subject who just enrolled with glasses.
+        if !self.pass1_center_embeddings.is_empty() {
+            let live_embedding = self.embedder.extract(&aligned)?;
+            let best_sim = self
+                .pass1_center_embeddings
+                .iter()
+                .filter_map(|ref_emb| live_embedding.similarity(ref_emb).ok())
+                .fold(f32::NEG_INFINITY, f32::max);
+            if best_sim < self.config.same_person_min_similarity {
+                self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
+                return Ok(EnrollmentStep::DifferentPersonDuringTransition {
+                    similarity: best_sim,
+                });
+            }
+        }
+
+        let next_clear = clear_frames + 1;
+        if next_clear >= required {
+            self.active_appearance = Appearance::Standard;
+            self.stage = EnrollmentStage::PoseCapture {
+                appearance: Appearance::Standard,
+                pose: PoseTarget::ALL[0],
+                pose_index: 0,
+                captured_for_pose: 0,
+            };
+            self.last_capture_at = None;
+            return Ok(EnrollmentStep::GlassesRemovalVerified);
+        }
+
+        self.stage = EnrollmentStage::AwaitGlassesRemoval {
+            clear_frames: next_clear,
+        };
+        Ok(EnrollmentStep::AwaitGlassesRemoval {
+            glasses_probability: prob,
+            clear_frames: next_clear,
+            required,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::traits::GlassesAssessment;
     use faceunlock_core::{
         ARCFACE_REF_112, BoundingBox, Embedding, FACEMESH_LANDMARK_COUNT, FaceLandmarks5,
         FaceMesh468,
@@ -418,11 +736,41 @@ mod tests {
         }
     }
 
-    struct StubEmbedder;
+    struct ScriptedEmbedder {
+        vectors: Vec<[f32; 3]>,
+        idx: usize,
+    }
 
-    impl FaceEmbedder for StubEmbedder {
+    impl ScriptedEmbedder {
+        fn constant(v: [f32; 3]) -> Self {
+            Self {
+                vectors: vec![v],
+                idx: 0,
+            }
+        }
+    }
+
+    impl FaceEmbedder for ScriptedEmbedder {
         fn extract(&mut self, _aligned_face: &Frame) -> Result<Embedding, VisionError> {
-            Ok(Embedding::from_raw(&[1.0, 2.0, 3.0]).unwrap())
+            let v = self.vectors[self.idx.min(self.vectors.len() - 1)];
+            self.idx += 1;
+            Ok(Embedding::from_raw(&v).unwrap())
+        }
+    }
+
+    struct ScriptedGlasses {
+        probs: Vec<f32>,
+        idx: usize,
+    }
+
+    impl GlassesDetector for ScriptedGlasses {
+        fn assess_aligned(
+            &mut self,
+            _aligned_face: &Frame,
+        ) -> Result<GlassesAssessment, VisionError> {
+            let p = self.probs[self.idx.min(self.probs.len() - 1)];
+            self.idx += 1;
+            GlassesAssessment::from_probability(p)
         }
     }
 
@@ -463,7 +811,6 @@ mod tests {
                 xyz[3 * idx + 2] = z;
             };
 
-            // Eyes (width 20 each, outer corners 33 & 263 separated by 100px horizontally)
             set(33, 100.0, 100.0, -yaw_dz * 0.5);
             set(160, 106.0, 100.0 - opening * 0.5, 0.0);
             set(159, 110.0, 100.0 - opening * 0.5, 0.0);
@@ -482,15 +829,12 @@ mod tests {
             set(374, 190.0, 100.0 + opening * 0.5, 0.0);
             set(380, 186.0, 100.0 + opening * 0.5, 0.0);
 
-            // Cheeks (234 & 454 separated by 100px horizontally)
             set(234, 100.0, 120.0, -yaw_dz * 0.5);
             set(454, 200.0, 120.0, yaw_dz * 0.5);
 
-            // Forehead (10) & Chin (152) separated by 100px vertically
             set(10, 150.0, 50.0, -pitch_dz * 0.5);
             set(152, 150.0, 150.0, pitch_dz * 0.5);
 
-            // Nose tip
             set(1, 150.0, 115.0, -30.0);
 
             Ok(FaceMesh468::from_flat_xyz(&xyz).unwrap())
@@ -505,11 +849,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn full_enrollment_state_machine_walks_all_stages() {
-        let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
-
-        // Script for 5 poses (2 frames each): Center(0,0), Up(pitch_dz=-45 -> +24°), Down(+45 -> -24°), Left(yaw_dz=+45 -> -24°), Right(yaw_dz=-45 -> +24°)
+    fn five_pose_script(frames_per_pose: usize) -> Vec<(f32, f32, f32)> {
         let mut script = Vec::new();
         for (yaw_dz, pitch_dz) in [
             (0.0, 0.0),   // Center
@@ -518,78 +858,77 @@ mod tests {
             (45.0, 0.0),  // Left
             (-45.0, 0.0), // Right
         ] {
-            script.push((6.0, yaw_dz, pitch_dz));
-            script.push((6.0, yaw_dz, pitch_dz));
+            for _ in 0..frames_per_pose {
+                script.push((6.0, yaw_dz, pitch_dz));
+            }
         }
+        script
+    }
 
+    #[test]
+    fn auto_detect_without_glasses_enrolls_standard_only() {
+        let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
         let cfg = EnrollmentConfig {
             framing_stable_frames: 2,
             frames_per_pose: 2,
             min_sample_interval: Duration::from_millis(50),
-            blink: EyeBlinkConfig::default(),
+            mode: EnrollmentMode::AutoDetect,
             ..EnrollmentConfig::default()
         };
 
-        let mut session = EnrollmentSession::new(
+        let mut session = EnrollmentSession::with_glasses_detector(
             StubDetector(vec![centered_face()]),
             Some(StubLiveness(
                 LivenessScore::from_probabilities(0.01, 0.98, 0.01).unwrap(),
             )),
             ScriptedMesh {
-                frames: script,
+                frames: five_pose_script(2),
                 idx: 0,
             },
             ScriptedEyeState {
                 probs: vec![(0.95, 0.94), (0.94, 0.93), (0.08, 0.12), (0.95, 0.94)],
                 idx: 0,
             },
-            StubEmbedder,
+            ScriptedEmbedder::constant([1.0, 2.0, 3.0]),
+            ScriptedGlasses {
+                probs: vec![0.12, 0.15],
+                idx: 0,
+            },
             cfg,
         );
 
-        let t0 = Instant::now();
-        // State 0: 2 framing frames
+        let mut t = Instant::now();
+        // Framing (2 frames)
         assert!(matches!(
-            session.process_frame(&frame, t0).unwrap(),
+            session.process_frame(&frame, t).unwrap(),
             EnrollmentStep::FramingProgress {
-                stable_frames: 1,
+                glasses_detected: false,
                 ..
             }
         ));
-        assert!(matches!(
-            session
-                .process_frame(&frame, t0 + Duration::from_millis(33))
-                .unwrap(),
-            EnrollmentStep::FramingProgress {
-                stable_frames: 2,
-                ..
-            }
-        ));
+        t += Duration::from_millis(33);
+        session.process_frame(&frame, t).unwrap();
         assert_eq!(session.stage(), EnrollmentStage::BlinkVerification);
+        assert!(!session.is_two_step_glasses_flow());
 
-        // State 1: Blink
-        let mut t = t0 + Duration::from_millis(66);
+        // Blink
         let mut blink_done = false;
         for _ in 0..10 {
+            t += Duration::from_millis(33);
             if matches!(
                 session.process_frame(&frame, t).unwrap(),
-                EnrollmentStep::BlinkVerified
+                EnrollmentStep::BlinkVerified {
+                    appearance: Appearance::Standard,
+                    two_step: false,
+                }
             ) {
                 blink_done = true;
                 break;
             }
-            t += Duration::from_millis(33);
         }
-        assert!(blink_done, "blink should verify");
-        assert!(matches!(
-            session.stage(),
-            EnrollmentStage::PoseCapture {
-                pose: PoseTarget::Center,
-                ..
-            }
-        ));
+        assert!(blink_done);
 
-        // State 2: 5 poses x 2 samples = 10 enrolled embeddings
+        // Single pass (10 Standard embeddings, completes immediately without removal prompt)
         let mut completed_entries = None;
         for _ in 0..20 {
             t += Duration::from_millis(100);
@@ -600,12 +939,267 @@ mod tests {
             }
         }
 
-        let entries = completed_entries.expect("enrollment should complete");
+        let entries = completed_entries.expect("standard enrollment should complete");
         assert_eq!(entries.len(), 10);
-        assert_eq!(entries[0].pose(), PoseTarget::Center);
-        assert_eq!(entries[2].pose(), PoseTarget::Up);
-        assert_eq!(entries[4].pose(), PoseTarget::Down);
-        assert_eq!(entries[6].pose(), PoseTarget::Left);
-        assert_eq!(entries[8].pose(), PoseTarget::Right);
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.appearance() == Appearance::Standard)
+        );
+    }
+
+    #[test]
+    fn auto_detect_with_glasses_chains_removal_and_standard_pass() {
+        let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
+        let mut mesh_script = five_pose_script(2);
+        mesh_script.extend(five_pose_script(2));
+
+        let cfg = EnrollmentConfig {
+            framing_stable_frames: 2,
+            frames_per_pose: 2,
+            glasses_removal_frames: 3,
+            min_sample_interval: Duration::from_millis(50),
+            mode: EnrollmentMode::AutoDetect,
+            ..EnrollmentConfig::default()
+        };
+
+        // Glasses probs: 2 framing (0.85) + 2 center baseline (0.82) + 1 still-on (0.80) + 3 removed (0.12)
+        let mut session = EnrollmentSession::with_glasses_detector(
+            StubDetector(vec![centered_face()]),
+            Some(StubLiveness(
+                LivenessScore::from_probabilities(0.01, 0.98, 0.01).unwrap(),
+            )),
+            ScriptedMesh {
+                frames: mesh_script,
+                idx: 0,
+            },
+            ScriptedEyeState {
+                probs: vec![(0.95, 0.94), (0.94, 0.93), (0.08, 0.12), (0.95, 0.94)],
+                idx: 0,
+            },
+            ScriptedEmbedder::constant([1.0, 2.0, 3.0]),
+            ScriptedGlasses {
+                probs: vec![0.85, 0.85, 0.82, 0.82, 0.80, 0.12, 0.12, 0.12],
+                idx: 0,
+            },
+            cfg,
+        );
+
+        let mut t = Instant::now();
+        // Framing -> detects glasses
+        session.process_frame(&frame, t).unwrap();
+        t += Duration::from_millis(33);
+        session.process_frame(&frame, t).unwrap();
+        assert_eq!(session.stage(), EnrollmentStage::BlinkVerification);
+        assert!(session.is_two_step_glasses_flow());
+        assert_eq!(session.active_appearance(), Appearance::WithGlasses);
+
+        // Blink once
+        let mut blink_done = false;
+        for _ in 0..10 {
+            t += Duration::from_millis(33);
+            if matches!(
+                session.process_frame(&frame, t).unwrap(),
+                EnrollmentStep::BlinkVerified {
+                    appearance: Appearance::WithGlasses,
+                    two_step: true,
+                }
+            ) {
+                blink_done = true;
+                break;
+            }
+        }
+        assert!(blink_done);
+
+        // Pass 1 (WithGlasses) -> ends at AwaitGlassesRemoval
+        let mut awaiting_removal = false;
+        for _ in 0..20 {
+            t += Duration::from_millis(100);
+            if matches!(
+                session.process_frame(&frame, t).unwrap(),
+                EnrollmentStep::AwaitGlassesRemoval {
+                    clear_frames: 0,
+                    ..
+                }
+            ) {
+                awaiting_removal = true;
+                break;
+            }
+        }
+        assert!(awaiting_removal);
+
+        // Frame with glasses still on (0.80) keeps clear_frames=0
+        t += Duration::from_millis(33);
+        assert!(matches!(
+            session.process_frame(&frame, t).unwrap(),
+            EnrollmentStep::AwaitGlassesRemoval {
+                clear_frames: 0,
+                ..
+            }
+        ));
+
+        // 3 frames with glasses removed (0.12) -> auto-verifies and starts Pass 2!
+        t += Duration::from_millis(33);
+        assert!(matches!(
+            session.process_frame(&frame, t).unwrap(),
+            EnrollmentStep::AwaitGlassesRemoval {
+                clear_frames: 1,
+                ..
+            }
+        ));
+        t += Duration::from_millis(33);
+        assert!(matches!(
+            session.process_frame(&frame, t).unwrap(),
+            EnrollmentStep::AwaitGlassesRemoval {
+                clear_frames: 2,
+                ..
+            }
+        ));
+        t += Duration::from_millis(33);
+        assert!(matches!(
+            session.process_frame(&frame, t).unwrap(),
+            EnrollmentStep::GlassesRemovalVerified
+        ));
+        assert_eq!(session.active_appearance(), Appearance::Standard);
+
+        // Pass 2 (Standard) -> completes with 10 WithGlasses + 10 Standard = 20 entries!
+        let mut completed_entries = None;
+        for _ in 0..20 {
+            t += Duration::from_millis(100);
+            if let EnrollmentStep::Completed { entries } = session.process_frame(&frame, t).unwrap()
+            {
+                completed_entries = Some(entries);
+                break;
+            }
+        }
+        let entries = completed_entries.expect("chained enrollment should complete");
+        assert_eq!(entries.len(), 20);
+        let glasses_n = entries
+            .iter()
+            .filter(|e| e.appearance() == Appearance::WithGlasses)
+            .count();
+        let standard_n = entries
+            .iter()
+            .filter(|e| e.appearance() == Appearance::Standard)
+            .count();
+        assert_eq!(glasses_n, 10);
+        assert_eq!(standard_n, 10);
+    }
+
+    #[test]
+    fn skip_glasses_removal_completes_with_glasses_only() {
+        let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
+        let cfg = EnrollmentConfig {
+            framing_stable_frames: 1,
+            frames_per_pose: 1,
+            min_sample_interval: Duration::from_millis(10),
+            mode: EnrollmentMode::AutoDetect,
+            ..EnrollmentConfig::default()
+        };
+
+        let mut session = EnrollmentSession::with_glasses_detector(
+            StubDetector(vec![centered_face()]),
+            Some(StubLiveness(
+                LivenessScore::from_probabilities(0.01, 0.98, 0.01).unwrap(),
+            )),
+            ScriptedMesh {
+                frames: five_pose_script(1),
+                idx: 0,
+            },
+            ScriptedEyeState {
+                probs: vec![(0.95, 0.94), (0.94, 0.93), (0.08, 0.12), (0.95, 0.94)],
+                idx: 0,
+            },
+            ScriptedEmbedder::constant([1.0, 2.0, 3.0]),
+            ScriptedGlasses {
+                probs: vec![0.88],
+                idx: 0,
+            },
+            cfg,
+        );
+
+        let mut t = Instant::now();
+        // Framing + Blink + 5 poses
+        for _ in 0..25 {
+            t += Duration::from_millis(33);
+            if matches!(
+                session.process_frame(&frame, t).unwrap(),
+                EnrollmentStep::AwaitGlassesRemoval { .. }
+            ) {
+                break;
+            }
+        }
+        let skipped = session
+            .skip_glasses_removal()
+            .expect("should allow skipping second pass");
+        assert_eq!(skipped.len(), 5);
+        assert!(
+            skipped
+                .iter()
+                .all(|e| e.appearance() == Appearance::WithGlasses)
+        );
+        assert_eq!(session.stage(), EnrollmentStage::Complete);
+    }
+
+    #[test]
+    fn different_person_during_glasses_removal_is_rejected() {
+        let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
+        let cfg = EnrollmentConfig {
+            framing_stable_frames: 1,
+            frames_per_pose: 1,
+            glasses_removal_frames: 2,
+            min_sample_interval: Duration::from_millis(10),
+            mode: EnrollmentMode::AutoDetect,
+            ..EnrollmentConfig::default()
+        };
+
+        // Pass 1 embeddings = [1, 0, 0] (5 poses), then during removal a totally different face [0, 1, 0] appears
+        let mut session = EnrollmentSession::with_glasses_detector(
+            StubDetector(vec![centered_face()]),
+            Some(StubLiveness(
+                LivenessScore::from_probabilities(0.01, 0.98, 0.01).unwrap(),
+            )),
+            ScriptedMesh {
+                frames: five_pose_script(1),
+                idx: 0,
+            },
+            ScriptedEyeState {
+                probs: vec![(0.95, 0.94), (0.94, 0.93), (0.08, 0.12), (0.95, 0.94)],
+                idx: 0,
+            },
+            ScriptedEmbedder {
+                vectors: vec![
+                    [1.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+                idx: 0,
+            },
+            ScriptedGlasses {
+                probs: vec![0.88, 0.88, 0.10],
+                idx: 0,
+            },
+            cfg,
+        );
+
+        let mut t = Instant::now();
+        for _ in 0..25 {
+            t += Duration::from_millis(33);
+            if matches!(
+                session.process_frame(&frame, t).unwrap(),
+                EnrollmentStep::AwaitGlassesRemoval { .. }
+            ) {
+                break;
+            }
+        }
+
+        t += Duration::from_millis(33);
+        assert!(matches!(
+            session.process_frame(&frame, t).unwrap(),
+            EnrollmentStep::DifferentPersonDuringTransition { .. }
+        ));
     }
 }
