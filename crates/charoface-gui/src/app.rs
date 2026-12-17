@@ -21,6 +21,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::{Duration, Instant};
+
+const BANNER_AUTO_DISMISS: Duration = Duration::from_secs(5);
+
+/// Transient notification banner scoped to a single sidebar page.
+#[derive(Debug, Clone)]
+pub struct StatusBanner {
+    pub page: NavPage,
+    pub tone: PillTone,
+    pub message: String,
+    pub dismiss_at: Option<Instant>,
+}
 
 use eframe::egui::{self, Color32, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use faceunlock_core::AuthPolicy;
@@ -73,7 +85,7 @@ pub struct CharoGuiApp {
     pub pam_dirty: bool,
     pub busy_action: bool,
     pub confirm_delete_profile: bool,
-    pub status_banner: Option<(NavPage, PillTone, String)>,
+    pub status_banner: Option<StatusBanner>,
     pending_banner_page: NavPage,
     pub available_cameras: Vec<PathBuf>,
     pub camera: CameraPreviewController,
@@ -140,6 +152,34 @@ impl CharoGuiApp {
         self.pending_commands.push(cmd);
     }
 
+    fn set_status_banner(
+        &mut self,
+        page: NavPage,
+        tone: PillTone,
+        message: impl Into<String>,
+        auto_dismiss: bool,
+    ) {
+        self.status_banner = Some(StatusBanner {
+            page,
+            tone,
+            message: message.into(),
+            dismiss_at: auto_dismiss.then(|| Instant::now() + BANNER_AUTO_DISMISS),
+        });
+    }
+
+    fn update_banner_timer(&mut self, ctx: &egui::Context) {
+        if let Some(ref banner) = self.status_banner
+            && let Some(deadline) = banner.dismiss_at
+        {
+            let now = Instant::now();
+            if now >= deadline {
+                self.status_banner = None;
+            } else {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
+    }
+
     fn stop_camera_and_clear(&mut self) {
         if self.camera.is_running() {
             self.camera.stop();
@@ -167,8 +207,7 @@ impl CharoGuiApp {
                             "Look at the camera and blink once..."
                         }
                     };
-                    self.status_banner =
-                        Some((NavPage::LivenessCamera, PillTone::Gold, prompt.to_string()));
+                    self.set_status_banner(NavPage::LivenessCamera, PillTone::Gold, prompt, false);
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let user = self.snapshot.profile.username.clone();
@@ -207,21 +246,23 @@ impl CharoGuiApp {
                 }
                 AppCommand::CancelEnrollment => {
                     self.stop_camera_and_clear();
-                    self.status_banner = Some((
+                    self.set_status_banner(
                         NavPage::FaceProfiles,
                         PillTone::Neutral,
-                        "Face setup cancelled.".to_string(),
-                    ));
+                        "Face setup cancelled.",
+                        true,
+                    );
                 }
                 AppCommand::RemoveProfile { glasses_only } => {
                     self.confirm_delete_profile = false;
                     self.busy_action = true;
                     self.pending_banner_page = NavPage::FaceProfiles;
-                    self.status_banner = Some((
+                    self.set_status_banner(
                         NavPage::FaceProfiles,
                         PillTone::Gold,
-                        "Removing saved face data...".to_string(),
-                    ));
+                        "Removing saved face data...",
+                        false,
+                    );
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let user = self.snapshot.profile.username.clone();
@@ -255,11 +296,12 @@ impl CharoGuiApp {
                     let policy = self.selected_policy;
                     let timeout_ms = self.pam_timeout_ms;
                     let ctx_clone = ctx.clone();
-                    self.status_banner = Some((
+                    self.set_status_banner(
                         self.active_page,
                         PillTone::Gold,
-                        "Saving settings...".to_string(),
-                    ));
+                        "Saving settings...",
+                        false,
+                    );
                     thread::spawn(move || {
                         let res = backend.apply_pam_config(policy, timeout_ms, &selected_services);
                         let _ = tx.send(ActionResult::CommandFeedback(res));
@@ -282,11 +324,12 @@ impl CharoGuiApp {
                 AppCommand::RemoveAllPam => {
                     self.busy_action = true;
                     self.pending_banner_page = NavPage::PamServices;
-                    self.status_banner = Some((
+                    self.set_status_banner(
                         NavPage::PamServices,
                         PillTone::Gold,
-                        "Disabling face unlock everywhere...".to_string(),
-                    ));
+                        "Disabling face unlock everywhere...",
+                        false,
+                    );
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let ctx_clone = ctx.clone();
@@ -302,11 +345,12 @@ impl CharoGuiApp {
                     self.stop_camera_and_clear();
                     self.busy_action = true;
                     self.pending_banner_page = NavPage::DaemonModels;
-                    self.status_banner = Some((
+                    self.set_status_banner(
                         NavPage::DaemonModels,
                         PillTone::Gold,
-                        "Restarting background service...".to_string(),
-                    ));
+                        "Restarting background service...",
+                        false,
+                    );
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let ctx_clone = ctx.clone();
@@ -348,15 +392,20 @@ impl CharoGuiApp {
                     self.busy_action = false;
                     match outcome {
                         LiveAuthOutcome::Authenticated { elapsed_ms } => {
-                            self.status_banner = Some((
+                            self.set_status_banner(
                                 NavPage::LivenessCamera,
                                 PillTone::Emerald,
                                 format!("Face recognized in {elapsed_ms} ms."),
-                            ));
+                                true,
+                            );
                         }
                         LiveAuthOutcome::Failed { message } => {
-                            self.status_banner =
-                                Some((NavPage::LivenessCamera, PillTone::Error, message));
+                            self.set_status_banner(
+                                NavPage::LivenessCamera,
+                                PillTone::Error,
+                                message,
+                                true,
+                            );
                         }
                     }
                     if self.resume_preview_after_auth {
@@ -378,10 +427,10 @@ impl CharoGuiApp {
                     match res {
                         Ok(msg) => {
                             self.pam_dirty = false;
-                            self.status_banner = Some((page, PillTone::Emerald, msg));
+                            self.set_status_banner(page, PillTone::Emerald, msg, true);
                         }
                         Err(err) => {
-                            self.status_banner = Some((page, PillTone::Error, err));
+                            self.set_status_banner(page, PillTone::Error, err, true);
                         }
                     }
                 }
@@ -396,11 +445,12 @@ impl CharoGuiApp {
             self.preview_texture = None;
             self.busy_action = true;
             self.pending_banner_page = NavPage::FaceProfiles;
-            self.status_banner = Some((
+            self.set_status_banner(
                 NavPage::FaceProfiles,
                 PillTone::Gold,
-                "Saving your face data...".to_string(),
-            ));
+                "Saving your face data...",
+                false,
+            );
             let backend = Arc::clone(&self.backend);
             let tx = self.tx.clone();
             let user = self.snapshot.profile.username.clone();
@@ -493,6 +543,7 @@ impl eframe::App for CharoGuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_background_results(&ctx);
+        self.update_banner_timer(&ctx);
         self.render_sidebar(ui);
 
         egui::CentralPanel::default()
@@ -510,5 +561,6 @@ impl eframe::App for CharoGuiApp {
             });
 
         self.process_commands(&ctx);
+        self.update_banner_timer(&ctx);
     }
 }

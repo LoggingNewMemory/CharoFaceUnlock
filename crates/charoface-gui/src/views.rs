@@ -52,13 +52,13 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
 }
 
 fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) -> bool {
-    let Some((page, tone, message)) = app.status_banner.clone() else {
+    let Some(banner) = app.status_banner.clone() else {
         return false;
     };
-    if page != app.active_page {
+    if banner.page != app.active_page {
         return false;
     }
-    let (bg, fg) = match tone {
+    let (bg, fg) = match banner.tone {
         PillTone::Emerald => (Palette::EMERALD_TINT, Palette::EMERALD_TEXT),
         PillTone::Gold => (Palette::GOLD_TINT, Palette::GOLD_TEXT),
         PillTone::Error => (Palette::ERROR_TINT, Palette::ERROR_TEXT),
@@ -73,7 +73,11 @@ fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) -> bool {
                 ui,
                 24.0,
                 |ui| {
-                    ui.label(RichText::new(&message).font(font_semibold(12.5)).color(fg));
+                    ui.label(
+                        RichText::new(&banner.message)
+                            .font(font_semibold(12.5))
+                            .color(fg),
+                    );
                 },
                 |ui| {
                     if ui
