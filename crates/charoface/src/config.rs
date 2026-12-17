@@ -84,6 +84,10 @@ pub struct DaemonCli {
     #[arg(long, default_value_t = 40.0)]
     pub min_luminance: f32,
 
+    /// Disable D-Bus (`org.freedesktop.login1`) camera pre-warming on screen lock/wake.
+    #[arg(long)]
+    pub no_prewarm: bool,
+
     /// Restrict IPC strictly to root peers (`uid == 0`); note this blocks unprivileged `kscreenlocker_greet`.
     #[arg(long)]
     pub root_only: bool,

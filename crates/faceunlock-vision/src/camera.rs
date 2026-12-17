@@ -25,8 +25,18 @@ use v4l::video::Capture;
 use v4l::{Device, Format, FourCC};
 
 use crate::error::VisionError;
-use crate::frame::Frame;
+use crate::frame::{Frame, fast_yuyv_mean_luminance};
 use crate::traits::FrameSource;
+
+/// Outcome of [`V4lCamera::capture_frame_fast_gated`].
+#[derive(Debug)]
+pub enum CapturedFrame {
+    /// Frame was darker than `min_luminance` (e.g. cold webcam auto-exposure ramp-up) and
+    /// skipped before RGB decoding (for `YUYV`) and before any neural inference.
+    DarkSkipped { luminance: f32 },
+    /// Usable RGB frame that passed the fast luminance gate.
+    Ready { frame: Frame, luminance: f32 },
+}
 
 /// Configuration for opening a V4L2 camera device.
 #[derive(Debug, Clone)]
@@ -150,6 +160,70 @@ impl V4lCamera {
             );
         }
         Ok(())
+    }
+
+    /// Captures the next V4L2 frame with an ultra-fast luminance gate (`< 0.01 ms` on `YUYV`).
+    ///
+    /// For `YUYV`, samples raw luma bytes **before** RGB decoding so dark cold-start frames
+    /// from a newly powered webcam sensor are dropped at near-zero CPU cost.
+    pub fn capture_frame_fast_gated(
+        &mut self,
+        min_luminance: f32,
+    ) -> Result<CapturedFrame, VisionError> {
+        let (buf, meta) = self.stream.next()?;
+        let valid_len = (meta.bytesused as usize).min(buf.len());
+        let payload = &buf[..valid_len];
+
+        if &self.format.fourcc.repr == b"YUYV"
+            && let Some(luma) =
+                fast_yuyv_mean_luminance(payload, self.format.width, self.format.height)
+        {
+            if luma < min_luminance {
+                return Ok(CapturedFrame::DarkSkipped { luminance: luma });
+            }
+            let frame = Frame::from_yuyv(self.format.width, self.format.height, payload)?;
+            return Ok(CapturedFrame::Ready {
+                frame,
+                luminance: luma,
+            });
+        }
+
+        let frame = decode_v4l_buffer(
+            payload,
+            self.format.width,
+            self.format.height,
+            &self.format.fourcc,
+        )?;
+        let luma = frame.fast_mean_luminance();
+        if luma < min_luminance {
+            return Ok(CapturedFrame::DarkSkipped { luminance: luma });
+        }
+        Ok(CapturedFrame::Ready {
+            frame,
+            luminance: luma,
+        })
+    }
+
+    /// Reads and discards up to `max_frames` initial dark frames until a bright frame arrives,
+    /// returning how many dark frames were skipped (used by the D-Bus camera pre-warmer).
+    pub fn warmup_until_bright(
+        &mut self,
+        min_luminance: f32,
+        max_frames: usize,
+    ) -> Result<usize, VisionError> {
+        let mut skipped = 0usize;
+        for _ in 0..max_frames {
+            match self.capture_frame_fast_gated(min_luminance)? {
+                CapturedFrame::DarkSkipped { .. } => skipped += 1,
+                CapturedFrame::Ready { .. } => break,
+            }
+        }
+        Ok(skipped)
+    }
+
+    /// Updates the per-frame V4L2 poll timeout on an already-open camera handle.
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.stream.set_timeout(timeout);
     }
 }
 

@@ -35,7 +35,7 @@ pub use blink::{
     BlinkConfig, BlinkObservation, BlinkState, BlinkVerifier, EyeBlinkConfig, EyeBlinkObservation,
     EyeBlinkState, EyeBlinkVerifier, PASSIVE_EYES_OPEN_THRESHOLD,
 };
-pub use camera::{CameraConfig, V4lCamera};
+pub use camera::{CameraConfig, CapturedFrame, V4lCamera};
 pub use enrollment::{EnrollmentConfig, EnrollmentSession, EnrollmentStage, EnrollmentStep};
 pub use error::VisionError;
 pub use eye_state::{

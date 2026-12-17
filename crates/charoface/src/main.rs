@@ -17,7 +17,10 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use charoface::{DaemonCli, DaemonServer, PeerAuthPolicy, VisionAuthConfig, VisionAuthenticator};
+use charoface::{
+    CameraPrewarmer, DEFAULT_PREWARM_TTL, DaemonCli, DaemonServer, PeerAuthPolicy,
+    VisionAuthConfig, VisionAuthenticator, spawn_dbus_prewarmer,
+};
 use clap::Parser;
 use faceunlock_core::BinaryFileProfileStore;
 use tracing::{error, info, warn};
@@ -56,7 +59,21 @@ async fn main() -> ExitCode {
         min_luminance: cli.min_luminance,
     };
 
-    let authenticator = match VisionAuthenticator::load(store, &models_dir, auth_config) {
+    let prewarmer = if cli.no_prewarm {
+        None
+    } else {
+        let pw = CameraPrewarmer::new(cli.device.clone(), cli.min_luminance, DEFAULT_PREWARM_TTL);
+        spawn_dbus_prewarmer(Arc::clone(&pw));
+        Some(pw)
+    };
+
+    let authenticator = match VisionAuthenticator::load(
+        store,
+        Some(cli.data_dir.clone()),
+        &models_dir,
+        auth_config,
+        prewarmer.clone(),
+    ) {
         Ok(auth) => Arc::new(auth),
         Err(err) => {
             error!(models_dir = %models_dir.display(), error = %err, "Failed to initialize vision models");
@@ -74,7 +91,14 @@ async fn main() -> ExitCode {
 
     if let Err(err) = server.serve_until(shutdown_signal()).await {
         error!(error = %err, "Daemon server terminated with error");
+        if let Some(ref pw) = prewarmer {
+            pw.clear();
+        }
         return ExitCode::FAILURE;
+    }
+
+    if let Some(ref pw) = prewarmer {
+        pw.clear();
     }
 
     info!("charoface exited cleanly");

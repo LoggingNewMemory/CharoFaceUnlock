@@ -15,15 +15,15 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use faceunlock_core::{
     Appearance, AuthFailureReason, AuthPolicy, AuthRequest, IpcResponse, ProfileStore,
 };
 use faceunlock_vision::{
-    CameraConfig, ConsensusStatus, ConsensusTracker, EyeBlinkConfig, EyeBlinkVerifier,
-    EyeStateClassifier, EyeStateConfig, FaceDetector, FaceEmbedder, FrameSource,
+    CameraConfig, CapturedFrame, ConsensusStatus, ConsensusTracker, EyeBlinkConfig,
+    EyeBlinkVerifier, EyeStateClassifier, EyeStateConfig, FaceDetector, FaceEmbedder,
     HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, InferenceConfig,
     LivenessDetector, LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig,
     MobileFaceNetEmbedder, MrlEyeStateClassifier, NonRigidParallaxChecker,
@@ -32,8 +32,14 @@ use faceunlock_vision::{
 };
 use tracing::{debug, info, warn};
 
-/// Consecutive low-light frames required before aborting early so password fallback triggers fast.
+use crate::prewarm::CameraPrewarmer;
+use crate::profile_cache::ProfileCache;
+
+/// Consecutive low-light frames (after initial cold-sensor ramp-up) required before aborting early.
 const LOW_LIGHT_ABORT_FRAMES: usize = 3;
+
+/// Maximum initial dark frames silently skipped while a newly opened V4L2 sensor stabilizes exposure.
+const MAX_COLD_SENSOR_DARK_FRAMES: usize = 6;
 
 /// Contract decoupling the async IPC server from concrete camera/ONNX inference.
 pub trait Authenticator: Send + Sync {
@@ -71,21 +77,26 @@ struct LoadedModels {
     eye_state: Option<MrlEyeStateClassifier>,
 }
 
-/// Preloads ONNX models once in RAM and opens `/dev/video*` strictly on demand per request.
+/// Preloads ONNX models and enrolled user profiles once in RAM, claims a D-Bus pre-warmed
+/// `/dev/video*` camera when available (or opens on demand), and logs stage-by-stage latency probes.
 pub struct VisionAuthenticator<S> {
-    store: S,
+    profiles: ProfileCache<S>,
     config: VisionAuthConfig,
     models: Mutex<LoadedModels>,
+    prewarmer: Option<Arc<CameraPrewarmer>>,
 }
 
 impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
-    /// Loads the required ONNX models from `models_dir` based on `config.policy`.
+    /// Eager-loads the required ONNX models from `models_dir` and all enrolled profiles into RAM.
     pub fn load(
         store: S,
+        data_dir: Option<PathBuf>,
         models_dir: &Path,
         config: VisionAuthConfig,
+        prewarmer: Option<Arc<CameraPrewarmer>>,
     ) -> Result<Self, VisionError> {
         let start = Instant::now();
+        let profiles = ProfileCache::eager_load(store, data_dir);
         let detector =
             YuNetDetector::from_file(models_dir.join("yunet.onnx"), YuNetConfig::default())?;
         let embedder = MobileFaceNetEmbedder::from_file(
@@ -130,11 +141,13 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
             default_policy = ?config.policy,
             passive_ready = liveness.is_some(),
             blink_ready = eye_state.is_some(),
-            "Preloaded ONNX models into daemon memory"
+            cached_profiles = profiles.cached_count(),
+            prewarm_enabled = prewarmer.is_some(),
+            "Preloaded ONNX models and enrolled profiles into daemon memory"
         );
 
         Ok(Self {
-            store,
+            profiles,
             config,
             models: Mutex::new(LoadedModels {
                 detector,
@@ -142,13 +155,14 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
                 liveness,
                 eye_state,
             }),
+            prewarmer,
         })
     }
 }
 
 impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
     fn profile_info(&self, username: &str) -> IpcResponse {
-        match self.store.load(username) {
+        match self.profiles.get(username) {
             Ok(profile) => IpcResponse::ProfileInfo {
                 username: profile.username().to_owned(),
                 enrolled: true,
@@ -169,10 +183,10 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
     }
 
     fn authenticate(&self, request: &AuthRequest) -> IpcResponse {
-        let started = Instant::now();
+        let t_req = Instant::now();
         let username = request.username();
 
-        let profile = match self.store.load(username) {
+        let profile = match self.profiles.get(username) {
             Ok(p) => p,
             Err(err) => {
                 debug!(user = username, error = %err, "User profile not available");
@@ -181,6 +195,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 };
             }
         };
+        let t_profile_ms = t_req.elapsed().as_millis() as u64;
 
         let active_policy = request
             .policy()
@@ -195,6 +210,9 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
         });
         let mut consensus = ConsensusTracker::new(self.config.consensus_frames);
 
+        // Mark auth active so D-Bus pre-warmer won't contend with /dev/video0 during auth.
+        let _auth_guard = self.prewarmer.as_ref().map(|pw| pw.mark_auth_active());
+
         // Lock preloaded models (serializing camera & ONNX access cleanly across concurrent PAM calls).
         let mut models = match self.models.lock() {
             Ok(guard) => guard,
@@ -205,48 +223,95 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             }
         };
 
-        let deadline = started + Duration::from_millis(request.timeout_ms());
-        let cam_cfg = CameraConfig::default()
-            .with_device(&self.config.camera_device)
-            .with_timeout(Some(Duration::from_millis(request.timeout_ms().min(2000))));
+        let deadline = t_req + Duration::from_millis(request.timeout_ms());
+        let poll_timeout = Duration::from_millis(request.timeout_ms().min(2000));
 
-        // Camera is opened on demand and dropped automatically on every exit path.
-        let mut camera = match V4lCamera::open(&cam_cfg) {
-            Ok(cam) => cam,
-            Err(err) => {
-                warn!(device = %self.config.camera_device.display(), error = %err, "Failed to open camera");
-                return IpcResponse::AuthFailed {
-                    reason: AuthFailureReason::InternalError(format!("camera error: {err}")),
-                };
+        // Claim a D-Bus pre-warmed camera in ~0 ms if fresh; otherwise open on demand with
+        // warmup_frames=0 so the Fast Luma Gate skips only truly dark sensor-init frames.
+        let (mut camera, prewarmed, mut dark_skipped) = if let Some(ref pw) = self.prewarmer
+            && let Some((cam, skipped)) = pw.take_warmed(poll_timeout)
+        {
+            (cam, true, skipped)
+        } else {
+            let cam_cfg = CameraConfig::default()
+                .with_device(&self.config.camera_device)
+                .with_warmup_frames(0)
+                .with_timeout(Some(poll_timeout));
+            match V4lCamera::open(&cam_cfg) {
+                Ok(cam) => (cam, false, 0usize),
+                Err(err) => {
+                    warn!(device = %self.config.camera_device.display(), error = %err, "Failed to open camera");
+                    return IpcResponse::AuthFailed {
+                        reason: AuthFailureReason::InternalError(format!("camera error: {err}")),
+                    };
+                }
             }
         };
+        let t_cam_open_ms = t_req.elapsed().as_millis() as u64;
 
+        let mut t_first_frame_ms: Option<u64> = None;
+        let mut t_face_found_ms: Option<u64> = None;
+        let mut raw_frame_index = 0usize;
         let mut low_light_streak = 0usize;
         let mut saw_spoof = false;
 
         while Instant::now() < deadline {
-            let frame = match camera.capture_frame() {
-                Ok(f) => f,
+            raw_frame_index += 1;
+            let frame = match camera.capture_frame_fast_gated(self.config.min_luminance) {
+                Ok(CapturedFrame::DarkSkipped { luminance }) => {
+                    dark_skipped += 1;
+                    // On cold sensor open, ignore initial dark auto-exposure frames without
+                    // triggering LowLight abort or wasting CPU on RGB decode / YuNet.
+                    let in_cold_warmup =
+                        !prewarmed && raw_frame_index <= MAX_COLD_SENSOR_DARK_FRAMES;
+                    if in_cold_warmup {
+                        debug!(
+                            user = username,
+                            frame = raw_frame_index,
+                            luminance,
+                            "Fast luma gate skipped cold-start dark frame before YuNet"
+                        );
+                        continue;
+                    }
+                    low_light_streak += 1;
+                    if low_light_streak >= LOW_LIGHT_ABORT_FRAMES {
+                        let elapsed_ms = t_req.elapsed().as_millis() as u64;
+                        info!(
+                            user = username,
+                            luminance,
+                            prewarmed,
+                            t_profile_ms,
+                            t_cam_open_ms,
+                            dark_skipped,
+                            elapsed_ms,
+                            "Aborting auth early due to low light"
+                        );
+                        return IpcResponse::AuthFailed {
+                            reason: AuthFailureReason::LowLight,
+                        };
+                    }
+                    continue;
+                }
+                Ok(CapturedFrame::Ready { frame, .. }) => {
+                    if t_first_frame_ms.is_none() {
+                        t_first_frame_ms = Some(t_req.elapsed().as_millis() as u64);
+                    }
+                    low_light_streak = 0;
+                    frame
+                }
                 Err(err) => {
                     warn!(error = %err, "Frame capture error");
                     break;
                 }
             };
 
-            if frame.is_low_light(self.config.min_luminance) {
-                low_light_streak += 1;
-                if low_light_streak >= LOW_LIGHT_ABORT_FRAMES {
-                    info!(user = username, "Aborting auth early due to low light");
-                    return IpcResponse::AuthFailed {
-                        reason: AuthFailureReason::LowLight,
-                    };
-                }
-                continue;
-            }
-            low_light_streak = 0;
-
             let detection = match models.detector.detect_largest(&frame) {
-                Ok(Some(det)) => det,
+                Ok(Some(det)) => {
+                    if t_face_found_ms.is_none() {
+                        t_face_found_ms = Some(t_req.elapsed().as_millis() as u64);
+                    }
+                    det
+                }
                 Ok(None) => {
                     blink.reset();
                     parallax.reset();
@@ -384,13 +449,19 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                         best_similarity,
                         ..
                     } if parallax_verdict.is_live() => {
-                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        let elapsed_ms = t_req.elapsed().as_millis() as u64;
                         info!(
                             user = username,
                             policy = ?active_policy,
                             similarity = best_similarity,
                             threshold = active_threshold,
                             consensus_frames = frames,
+                            prewarmed,
+                            t_profile_ms,
+                            t_cam_open_ms,
+                            t_first_frame_ms = t_first_frame_ms.unwrap_or(elapsed_ms),
+                            t_face_found_ms = t_face_found_ms.unwrap_or(elapsed_ms),
+                            dark_skipped,
                             elapsed_ms,
                             "Face authentication succeeded"
                         );
@@ -438,6 +509,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             }
         }
 
+        let elapsed_ms = t_req.elapsed().as_millis() as u64;
         let reason = if saw_spoof {
             AuthFailureReason::SpoofDetected
         } else {
@@ -447,7 +519,13 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             user = username,
             policy = ?active_policy,
             reason = ?reason,
-            elapsed_ms = started.elapsed().as_millis(),
+            prewarmed,
+            t_profile_ms,
+            t_cam_open_ms,
+            t_first_frame_ms = ?t_first_frame_ms,
+            t_face_found_ms = ?t_face_found_ms,
+            dark_skipped,
+            elapsed_ms,
             "Face authentication failed"
         );
         IpcResponse::AuthFailed { reason }

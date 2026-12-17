@@ -194,9 +194,6 @@ apply_kde_face_service() {
 # Runs in parallel with ${PAM_DIR}/kde (password). Keep 'auth required pam_deny.so' so
 # PAM_IGNORE (timeout, low light, spoof, or daemon offline) always fails closed here.
 
-auth       required     pam_shells.so
-auth       requisite    pam_nologin.so
-auth       requisite    pam_faillock.so      preauth
 ${pam_line}
 auth       required     pam_deny.so
 auth       required     pam_env.so

@@ -17,9 +17,13 @@
 pub mod authenticator;
 pub mod config;
 pub mod peer_cred;
+pub mod prewarm;
+pub mod profile_cache;
 pub mod server;
 
 pub use authenticator::{Authenticator, VisionAuthConfig, VisionAuthenticator};
 pub use config::DaemonCli;
 pub use peer_cred::PeerAuthPolicy;
+pub use prewarm::{CameraPrewarmer, DEFAULT_PREWARM_TTL, spawn_dbus_prewarmer};
+pub use profile_cache::ProfileCache;
 pub use server::DaemonServer;
