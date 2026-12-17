@@ -385,35 +385,34 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        let profile = &app.snapshot.profile;
-        let username = profile.username.clone();
-        let profile_exists = profile.profile_exists;
-        let std_count = profile.standard_vectors;
-        let glasses_count = profile.glasses_vectors;
+        let profile_exists = app.snapshot.profile.profile_exists;
         let enrolling = matches!(app.camera.mode(), CameraMode::Enroll(_));
 
         split_row_centered(
             ui,
-            40.0,
+            38.0,
             |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                if profile_exists {
                     ui.label(
-                        RichText::new("Your Face Data")
+                        RichText::new("Face Data")
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
-                    let account_line = if profile_exists {
-                        format!("Saved locally on this device for {username}")
-                    } else {
-                        format!("Not set up yet for {username}")
-                    };
-                    ui.label(
-                        RichText::new(account_line)
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
-                    );
-                });
+                } else {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("Face Data")
+                                .font(font_semibold(15.5))
+                                .color(Palette::TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new("Not set up yet")
+                                .font(font_regular(12.0))
+                                .color(Palette::TEXT_SECONDARY),
+                        );
+                    });
+                }
             },
             |ui| {
                 let btn_label = if profile_exists {
@@ -433,56 +432,17 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             },
         );
 
-        ui.add_space(10.0);
-
-        // Unified enrollment summary tile (auto-detects glasses when worn)
-        subtile_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let (status_title, status_sub) = match (std_count > 0, glasses_count > 0) {
-                (true, true) => (
-                    "Ready (With & Without Glasses)",
-                    "Face unlock is ready whether you are wearing glasses or not.",
-                ),
-                (true, false) => (
-                    "Ready",
-                    "Your face is registered. Wear your glasses during re-enrollment if you also want glasses support.",
-                ),
-                (false, true) => (
-                    "Ready (With Glasses)",
-                    "Your face is registered with glasses.",
-                ),
-                (false, false) => (
-                    "Not Set Up",
-                    "Click Set Up Face to begin. If you wear glasses, you will be guided to scan both with and without them.",
-                ),
-            };
-
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(
-                    RichText::new(status_title)
-                        .font(font_semibold(13.5))
-                        .color(Palette::TEXT_PRIMARY),
-                );
-                ui.label(
-                    RichText::new(status_sub)
-                        .font(font_regular(11.5))
-                        .color(Palette::TEXT_SECONDARY),
-                );
-            });
-        });
-
         if profile_exists {
             ui.add_space(10.0);
             soft_divider(ui);
             ui.add_space(8.0);
             split_row_centered(
                 ui,
-                36.0,
+                34.0,
                 |ui| {
                     ui.label(
-                        RichText::new("Remove saved face data for this account")
-                            .font(font_regular(11.5))
+                        RichText::new("Delete saved face data")
+                            .font(font_regular(12.0))
                             .color(Palette::TEXT_MUTED),
                     );
                 },
@@ -491,7 +451,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.add_enabled_ui(!app.busy_action && !enrolling, |ui| {
                         if app.confirm_delete_profile {
                             let del_btn = egui::Button::new(
-                                RichText::new("Confirm Remove")
+                                RichText::new("Confirm Delete")
                                     .font(font_semibold(12.0))
                                     .color(Palette::ERROR_TEXT),
                             )
@@ -505,7 +465,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                             if secondary_button(ui, "Cancel").clicked() {
                                 app.confirm_delete_profile = false;
                             }
-                        } else if secondary_button(ui, "Remove Face Data").clicked() {
+                        } else if secondary_button(ui, "Delete").clicked() {
                             app.confirm_delete_profile = true;
                         }
                     });
@@ -776,23 +736,10 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
 // ---------------------------------------------------------------------------
 
 fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
-    split_row_centered(
+    render_page_title(
         ui,
-        50.0,
-        |ui| {
-            ui.vertical(|ui| {
-                render_page_title(
-                    ui,
-                    "Face Profile",
-                    "Set up your face to unlock your computer quickly and securely.",
-                );
-            });
-        },
-        |ui| {
-            if secondary_button(ui, "Refresh").clicked() {
-                app.queue_command(AppCommand::RefreshSnapshot);
-            }
-        },
+        "Face Profile",
+        "Set up your face to unlock your computer quickly and securely.",
     );
     ui.add_space(10.0);
     if render_banner_if_any(app, ui) {

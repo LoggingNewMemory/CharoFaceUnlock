@@ -28,9 +28,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use faceunlock_core::{
-    Appearance, AuthFailureReason, AuthPolicy, AuthRequest, BinaryFileProfileStore,
-    DEFAULT_SOCKET_PATH, DEFAULT_USERS_DIR, EnrolledEmbedding, IpcRequest, IpcResponse,
-    ProfileStore, encode_enrolled_batch, read_message, write_message,
+    AuthFailureReason, AuthPolicy, AuthRequest, BinaryFileProfileStore, DEFAULT_SOCKET_PATH,
+    DEFAULT_USERS_DIR, EnrolledEmbedding, IpcRequest, IpcResponse, ProfileStore,
+    encode_enrolled_batch, read_message, write_message,
 };
 
 const SYSTEM_MODELS_DIR: &str = "/usr/share/faceunlock/models";
@@ -50,8 +50,6 @@ pub struct PamServiceEntry {
 pub struct ProfileSummary {
     pub username: String,
     pub profile_exists: bool,
-    pub standard_vectors: usize,
-    pub glasses_vectors: usize,
 }
 
 /// Complete read-only snapshot rendered by the GUI.
@@ -160,16 +158,10 @@ impl LinuxSystemBackend {
         .ok()?;
         match read_message::<_, IpcResponse>(&mut stream).ok()? {
             IpcResponse::ProfileInfo {
-                username,
-                enrolled,
-                standard_vectors,
-                glasses_vectors,
-                ..
+                username, enrolled, ..
             } => Some(ProfileSummary {
                 username,
                 profile_exists: enrolled,
-                standard_vectors,
-                glasses_vectors,
             }),
             _ => None,
         }
@@ -276,20 +268,16 @@ impl LinuxSystemBackend {
 
         // 2. Fallback to direct file read (works when running as root or with custom local dir).
         let store = BinaryFileProfileStore::new(DEFAULT_USERS_DIR);
-        if let Ok(profile) = store.load(&username) {
+        if store.load(&username).is_ok() {
             return ProfileSummary {
                 username,
                 profile_exists: true,
-                standard_vectors: profile.count_for_appearance(Appearance::Standard),
-                glasses_vectors: profile.count_for_appearance(Appearance::WithGlasses),
             };
         }
 
         ProfileSummary {
             username,
             profile_exists: false,
-            standard_vectors: 0,
-            glasses_vectors: 0,
         }
     }
 }
