@@ -226,10 +226,10 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
         let deadline = t_req + Duration::from_millis(request.timeout_ms());
         let poll_timeout = Duration::from_millis(request.timeout_ms().min(2000));
 
-        // Claim a D-Bus pre-warmed camera in ~0 ms if fresh; otherwise open on demand with
-        // warmup_frames=0 so the Fast Luma Gate skips only truly dark sensor-init frames.
+        // Claim a D-Bus pre-warmed camera (waiting cleanly if pre-warm is mid-open so we
+        // never race on /dev/video0 and hit EBUSY); otherwise open on demand with warmup=0.
         let (mut camera, prewarmed, mut dark_skipped) = if let Some(ref pw) = self.prewarmer
-            && let Some((cam, skipped)) = pw.take_warmed(poll_timeout)
+            && let Some((cam, skipped)) = pw.take_or_wait(poll_timeout)
         {
             (cam, true, skipped)
         } else {
