@@ -136,7 +136,7 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
         } else if !profile_exists {
             app.queue_command(AppCommand::StartEnrollment(EnrollmentMode::AutoDetect));
         } else if !any_service_enabled {
-            app.active_page = NavPage::PamServices;
+            app.navigate_to(NavPage::PamServices);
         } else {
             app.queue_command(AppCommand::TestLiveAuth);
         }
@@ -180,7 +180,7 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
     });
 
     if let Some(page) = navigate_to {
-        app.active_page = page;
+        app.navigate_to(page);
     }
 }
 
@@ -191,42 +191,87 @@ fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) -> bool {
     if banner.page != app.active_page {
         return false;
     }
+
+    // Smooth fade-in (180ms) and fade-out (last 350ms before auto-dismiss)
+    let age = banner.created_at.elapsed().as_secs_f32();
+    let in_t = (age / 0.18).clamp(0.0, 1.0);
+    let fade_in = 1.0 - (1.0 - in_t).powi(3);
+    let (fade_out, timer_frac) = if let Some(deadline) = banner.dismiss_at {
+        let now = std::time::Instant::now();
+        let total = deadline
+            .saturating_duration_since(banner.created_at)
+            .as_secs_f32()
+            .max(0.01);
+        let rem = deadline.saturating_duration_since(now).as_secs_f32();
+        let out = (rem / 0.35).clamp(0.0, 1.0);
+        (out, Some((rem / total).clamp(0.0, 1.0)))
+    } else {
+        (1.0, None)
+    };
+    let opacity = (fade_in * fade_out).clamp(0.0, 1.0);
+    if age < 0.20 {
+        ui.ctx().request_repaint();
+    }
+
     let (bg, fg) = match banner.tone {
         PillTone::Emerald => (Palette::EMERALD_TINT, Palette::EMERALD_TEXT),
         PillTone::Gold => (Palette::GOLD_TINT, Palette::GOLD_TEXT),
         PillTone::Error => (Palette::ERROR_TINT, Palette::ERROR_TEXT),
         PillTone::Neutral => (Palette::SURFACE_CONTAINER, Palette::TEXT_PRIMARY),
     };
-    Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(14, 8))
-        .show(ui, |ui| {
-            split_row_centered(
-                ui,
-                24.0,
-                |ui| {
-                    ui.label(
-                        RichText::new(&banner.message)
-                            .font(font_semibold(12.5))
-                            .color(fg),
-                    );
-                },
-                |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Dismiss").font(font_regular(11.5)).color(fg),
+
+    ui.scope(|ui| {
+        ui.multiply_opacity(opacity);
+        let resp = Frame::new()
+            .fill(bg)
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                split_row_centered(
+                    ui,
+                    24.0,
+                    |ui| {
+                        ui.label(
+                            RichText::new(&banner.message)
+                                .font(font_semibold(12.5))
+                                .color(fg),
+                        );
+                    },
+                    |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Dismiss").font(font_regular(11.5)).color(fg),
+                                )
+                                .frame(false),
                             )
-                            .frame(false),
-                        )
-                        .clicked()
-                    {
-                        app.status_banner = None;
-                    }
-                },
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            app.status_banner = None;
+                        }
+                    },
+                );
+            })
+            .response;
+
+        // Whisper-thin auto-dismiss countdown progress strip along the bottom edge
+        if let Some(frac) = timer_frac
+            && frac > 0.005
+        {
+            let r = resp.rect;
+            let pad = 10.0;
+            let full_w = (r.width() - pad * 2.0).max(0.0);
+            let bar = Rect::from_min_size(
+                Pos2::new(r.left() + pad, r.bottom() - 2.2),
+                Vec2::new(full_w * frac, 2.2),
             );
-        });
+            let bar_col =
+                Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), (opacity * 95.0) as u8);
+            ui.painter()
+                .rect_filled(bar, CornerRadius::same(2), bar_col);
+        }
+    });
     true
 }
 
@@ -265,9 +310,18 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
             app.queue_command(AppCommand::ToggleCameraPreview);
         }
 
-        if preview_running {
-            ui.add_space(12.0);
-            render_viewfinder(app, ui, viewport_height);
+        // Smoothly expand/collapse the live camera preview box instead of snapping
+        let open_t = ui.ctx().animate_bool_with_time(
+            ui.make_persistent_id("charo_camera_preview_open"),
+            preview_running,
+            0.22,
+        );
+        if open_t > 0.01 {
+            ui.add_space(12.0 * open_t);
+            ui.scope(|ui| {
+                ui.multiply_opacity(open_t);
+                render_viewfinder(app, ui, (viewport_height * open_t).max(1.0));
+            });
         }
 
         if let Some(err) = app.camera.last_error() {

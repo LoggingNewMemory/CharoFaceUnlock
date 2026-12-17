@@ -263,52 +263,112 @@ pub fn status_pill(ui: &mut Ui, label: &str, tone: PillTone, with_dot: bool) {
         });
 }
 
-/// Renders a rich espresso-brown primary action button.
+/// Linearly interpolates between two `Color32` values (`t` clamped to `0.0..=1.0`).
+#[inline]
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+/// Smoothly animated rich espresso-brown primary action button.
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
-    let button = egui::Button::new(
-        RichText::new(label)
-            .font(font_semibold(13.0))
-            .color(Palette::ON_PRIMARY),
+    animated_button(
+        ui,
+        label,
+        13.0,
+        36.0,
+        10,
+        Palette::PRIMARY,
+        Color32::from_rgb(0x46, 0x35, 0x2F),
+        Palette::PRIMARY_DARK,
+        Palette::ON_PRIMARY,
+        Stroke::NONE,
     )
-    .fill(Palette::PRIMARY)
-    .stroke(Stroke::NONE)
-    .corner_radius(CornerRadius::same(10))
-    .min_size(Vec2::new(0.0, 36.0));
-    ui.add(button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Renders a warm white outlined secondary action button.
+/// Smoothly animated warm white outlined secondary action button.
 pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
-    let button = egui::Button::new(
-        RichText::new(label)
-            .font(font_semibold(13.0))
-            .color(Palette::TEXT_PRIMARY),
+    animated_button(
+        ui,
+        label,
+        13.0,
+        36.0,
+        10,
+        Palette::CARD,
+        Palette::SURFACE_CONTAINER,
+        Palette::SURFACE_LOW,
+        Palette::TEXT_PRIMARY,
+        Stroke::new(1.0, Palette::OUTLINE_VARIANT),
     )
-    .fill(Palette::CARD)
-    .stroke(Stroke::new(1.0, Palette::OUTLINE_VARIANT))
-    .corner_radius(CornerRadius::same(10))
-    .min_size(Vec2::new(0.0, 36.0));
-    ui.add(button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Renders a compact espresso button (e.g., Enroll / Restart Daemon).
+/// Smoothly animated compact espresso button (e.g., Save Changes / Restart Service).
 pub fn small_primary_button(ui: &mut Ui, label: &str) -> Response {
-    let button = egui::Button::new(
-        RichText::new(label)
-            .font(font_semibold(12.0))
-            .color(Palette::ON_PRIMARY),
+    animated_button(
+        ui,
+        label,
+        12.0,
+        30.0,
+        9,
+        Palette::PRIMARY,
+        Color32::from_rgb(0x46, 0x35, 0x2F),
+        Palette::PRIMARY_DARK,
+        Palette::ON_PRIMARY,
+        Stroke::NONE,
     )
-    .fill(Palette::PRIMARY)
-    .stroke(Stroke::NONE)
-    .corner_radius(CornerRadius::same(9))
-    .min_size(Vec2::new(0.0, 30.0));
-    ui.add(button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Renders a custom smooth emerald/parchment pill toggle switch.
+#[allow(clippy::too_many_arguments)]
+fn animated_button(
+    ui: &mut Ui,
+    label: &str,
+    font_size: f32,
+    height: f32,
+    radius: u8,
+    base_fill: Color32,
+    hover_fill: Color32,
+    press_fill: Color32,
+    text_color: Color32,
+    stroke: Stroke,
+) -> Response {
+    let id = ui.make_persistent_id(("anim_btn", label, height as u32));
+    let (prev_hov, prev_down) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(bool, bool)>(id).unwrap_or((false, false)));
+    let hov_t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("h"), prev_hov && ui.is_enabled(), 0.14);
+    let down_t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("d"), prev_down && ui.is_enabled(), 0.08);
+
+    let fill = lerp_color(lerp_color(base_fill, hover_fill, hov_t), press_fill, down_t);
+
+    let button = egui::Button::new(
+        RichText::new(label)
+            .font(font_semibold(font_size))
+            .color(text_color),
+    )
+    .fill(fill)
+    .stroke(stroke)
+    .corner_radius(CornerRadius::same(radius))
+    .min_size(Vec2::new(0.0, height));
+
+    let resp = ui
+        .add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id, (resp.hovered(), resp.is_pointer_button_down_on())));
+    resp
+}
+
+/// Renders a custom smooth emerald/parchment pill toggle switch with color interpolation.
 pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
     let desired_size = Vec2::new(40.0, 22.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
@@ -319,44 +379,51 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
     response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+        let how_on = ui.ctx().animate_bool_with_time(response.id, *on, 0.18);
+        let hov = ui.ctx().animate_bool_with_time(
+            response.id.with("hov"),
+            response.hovered() || response.is_pointer_button_down_on(),
+            0.12,
+        );
         let radius = rect.height() * 0.5;
-        let track_color = if *on {
-            Palette::EMERALD
-        } else {
-            Palette::SWITCH_OFF
-        };
+        let track_color = lerp_color(Palette::SWITCH_OFF, Palette::EMERALD, how_on);
         ui.painter()
             .rect_filled(rect, CornerRadius::same(radius as u8), track_color);
 
         let knob_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
         let knob_center = Pos2::new(knob_x, rect.center().y);
+        let knob_r = (radius - 3.0) + hov * 0.65;
+        ui.painter().circle_filled(
+            knob_center + Vec2::new(0.0, 0.8),
+            knob_r,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 26),
+        );
         ui.painter()
-            .circle_filled(knob_center, radius - 3.0, Color32::WHITE);
+            .circle_filled(knob_center, knob_r, Color32::WHITE);
     }
 
     response
 }
 
-/// Renders a fully clickable selectable radio card matching the Liveness Mode section.
+/// Renders a smoothly animated selectable radio card matching the Unlock Security section.
 pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Response {
     let id = ui.scope_id().with(("radio_mode_card", title));
     let hovered_prev = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
 
-    let fill = if selected {
-        Palette::GOLD_BG_SELECTED
-    } else if hovered_prev {
-        Palette::SURFACE_CONTAINER
-    } else {
-        Palette::SURFACE_LOW
-    };
-    let stroke = if selected {
-        Stroke::new(1.5, Palette::GOLD_HIGHLIGHT)
-    } else if hovered_prev {
-        Stroke::new(1.0, Palette::OUTLINE_VARIANT)
-    } else {
-        Stroke::new(1.0, Palette::OUTLINE_SOFT)
-    };
+    let sel_t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("sel"), selected, 0.18);
+    let hov_t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("hov"), hovered_prev && !selected, 0.14);
+
+    let base_fill = lerp_color(Palette::SURFACE_LOW, Palette::SURFACE_CONTAINER, hov_t);
+    let fill = lerp_color(base_fill, Palette::GOLD_BG_SELECTED, sel_t);
+
+    let base_border = lerp_color(Palette::OUTLINE_SOFT, Palette::OUTLINE_VARIANT, hov_t);
+    let border_col = lerp_color(base_border, Palette::GOLD_HIGHLIGHT, sel_t);
+    let border_w = 1.0 + 0.5 * sel_t;
+    let stroke = Stroke::new(border_w, border_col);
 
     let inner = Frame::new()
         .fill(fill)
@@ -393,12 +460,14 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
 
     let card_rect = inner.response.rect;
     let center = Pos2::new(card_rect.left() + 22.0, card_rect.center().y);
-    if selected {
-        ui.painter().circle_filled(center, 7.5, Palette::PRIMARY);
-        ui.painter().circle_filled(center, 3.0, Color32::WHITE);
-    } else {
+    let ring_col = lerp_color(Palette::OUTLINE_VARIANT, Palette::PRIMARY, sel_t);
+    ui.painter()
+        .circle_stroke(center, 7.0, Stroke::new(1.5, ring_col));
+    if sel_t > 0.02 {
         ui.painter()
-            .circle_stroke(center, 7.0, Stroke::new(1.5, Palette::OUTLINE_VARIANT));
+            .circle_filled(center, 7.5 * sel_t, Palette::PRIMARY);
+        ui.painter()
+            .circle_filled(center, 3.0 * sel_t, Color32::WHITE);
     }
 
     let response = ui
@@ -408,41 +477,49 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
     response
 }
 
-/// Renders a left-rail navigation button with espresso active pill and subtle custom dot indicator.
+/// Renders a left-rail navigation button over the smoothly gliding active pill indicator.
 pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
     let desired = Vec2::new(ui.available_width(), 38.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     if ui.is_rect_visible(rect) {
-        let fill = if active {
-            Palette::PRIMARY
-        } else if response.hovered() {
-            Palette::SURFACE_CONTAINER
-        } else {
-            Color32::TRANSPARENT
-        };
-        let fg = if active {
-            Palette::ON_PRIMARY
-        } else {
-            Palette::TEXT_PRIMARY
-        };
+        let active_t = ui
+            .ctx()
+            .animate_bool_with_time(response.id.with("act"), active, 0.20);
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("hov"),
+            !active && response.hovered(),
+            0.14,
+        );
 
-        if fill != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, CornerRadius::same(19), fill);
+        if hover_t > 0.01 {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(19),
+                with_alpha(Palette::SURFACE_CONTAINER, hover_t),
+            );
         }
 
+        let fg = lerp_color(Palette::TEXT_PRIMARY, Palette::ON_PRIMARY, active_t);
         let dot_center = Pos2::new(rect.left() + 18.0, rect.center().y);
-        if active {
-            ui.painter()
-                .circle_filled(dot_center, 3.5, Palette::GOLD_HIGHLIGHT);
-        } else {
-            ui.painter()
-                .circle_stroke(dot_center, 3.2, Stroke::new(1.2, Palette::TEXT_MUTED));
+        if active_t < 0.99 {
+            ui.painter().circle_stroke(
+                dot_center,
+                3.2,
+                Stroke::new(1.2, with_alpha(Palette::TEXT_MUTED, 1.0 - active_t)),
+            );
+        }
+        if active_t > 0.01 {
+            ui.painter().circle_filled(
+                dot_center,
+                3.5 * (0.4 + 0.6 * active_t),
+                with_alpha(Palette::GOLD_HIGHLIGHT, active_t),
+            );
         }
 
         let text_pos = Pos2::new(rect.left() + 32.0, rect.center().y);
-        let nav_font = if active {
+        let nav_font = if active_t > 0.5 {
             font_semibold(13.5)
         } else {
             font_regular(13.5)

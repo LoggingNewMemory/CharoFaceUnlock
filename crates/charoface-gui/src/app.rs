@@ -31,6 +31,7 @@ pub struct StatusBanner {
     pub page: NavPage,
     pub tone: PillTone,
     pub message: String,
+    pub created_at: Instant,
     pub dismiss_at: Option<Instant>,
 }
 
@@ -117,6 +118,7 @@ pub enum AppCommand {
 pub struct CharoGuiApp {
     backend: Arc<dyn SystemBackend>,
     pub active_page: NavPage,
+    page_entered_at: Instant,
     pub snapshot: SystemSnapshot,
     pub selected_policy: AuthPolicy,
     pub pam_timeout_ms: u64,
@@ -168,6 +170,7 @@ impl CharoGuiApp {
         Self {
             backend,
             active_page: NavPage::Overview,
+            page_entered_at: Instant::now(),
             snapshot,
             selected_policy,
             pam_timeout_ms,
@@ -199,6 +202,16 @@ impl CharoGuiApp {
         self.pending_commands.push(cmd);
     }
 
+    pub fn navigate_to(&mut self, page: NavPage) {
+        if self.active_page != page {
+            if page != NavPage::FaceProfiles {
+                self.enrollment_done_at = None;
+            }
+            self.active_page = page;
+            self.page_entered_at = Instant::now();
+        }
+    }
+
     fn set_status_banner(
         &mut self,
         page: NavPage,
@@ -206,11 +219,13 @@ impl CharoGuiApp {
         message: impl Into<String>,
         auto_dismiss: bool,
     ) {
+        let now = Instant::now();
         self.status_banner = Some(StatusBanner {
             page,
             tone,
             message: message.into(),
-            dismiss_at: auto_dismiss.then(|| Instant::now() + BANNER_AUTO_DISMISS),
+            created_at: now,
+            dismiss_at: auto_dismiss.then(|| now + BANNER_AUTO_DISMISS),
         });
     }
 
@@ -222,7 +237,15 @@ impl CharoGuiApp {
             if now >= deadline {
                 self.status_banner = None;
             } else {
-                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+                let remaining = deadline.saturating_duration_since(now);
+                // Smoothly animate fade-in (first 0.2s) and countdown/fade-out.
+                if banner.created_at.elapsed() < Duration::from_millis(220)
+                    || remaining < Duration::from_millis(400)
+                {
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
             }
         }
     }
@@ -606,12 +629,31 @@ impl CharoGuiApp {
                     (NavPage::DaemonModels, "System Service"),
                 ];
                 ui.spacing_mut().item_spacing.y = 6.0;
+
+                // Paint the gliding espresso active pill smoothly behind the nav labels.
+                let item_h = 38.0;
+                let item_stride = item_h + 6.0;
+                let active_idx = items
+                    .iter()
+                    .position(|(p, _)| *p == self.active_page)
+                    .unwrap_or(0);
+                let nav_origin = ui.cursor().min;
+                let target_y = nav_origin.y + active_idx as f32 * item_stride;
+                let pill_y = ui.ctx().animate_value_with_time(
+                    ui.make_persistent_id("charo_sidebar_pill_y"),
+                    target_y,
+                    0.22,
+                );
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(nav_origin.x, pill_y),
+                    Vec2::new(ui.available_width(), item_h),
+                );
+                ui.painter()
+                    .rect_filled(pill_rect, egui::CornerRadius::same(19), Palette::PRIMARY);
+
                 for (page, label) in items {
                     if nav_item(ui, label, self.active_page == page).clicked() {
-                        if page != NavPage::FaceProfiles {
-                            self.enrollment_done_at = None;
-                        }
-                        self.active_page = page;
+                        self.navigate_to(page);
                     }
                 }
             });
@@ -632,6 +674,15 @@ impl eframe::App for CharoGuiApp {
                     .inner_margin(Margin::symmetric(20, 18)),
             )
             .show(ui, |ui| {
+                // Smooth pure-fade page transition (180ms)
+                let page_elapsed = self.page_entered_at.elapsed().as_secs_f32();
+                if page_elapsed < 0.18 {
+                    let u = 1.0 - (page_elapsed / 0.18).clamp(0.0, 1.0);
+                    let eased = 1.0 - u * u * u;
+                    ui.multiply_opacity(eased);
+                    ctx.request_repaint();
+                }
+
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
