@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 faceunlock-core.workspace = true
 image.workspace = true
+libc.workspace = true
 ort.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

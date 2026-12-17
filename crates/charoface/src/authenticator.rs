@@ -27,8 +27,8 @@ use faceunlock_vision::{
     HIGH_LIVENESS_COMPENSATION_THRESHOLD, HIGH_LIVENESS_MATCH_THRESHOLD, InferenceConfig,
     LivenessDetector, LivenessPolicy, MiniFasNetEnsemble, MobileFaceNetConfig,
     MobileFaceNetEmbedder, MrlEyeStateClassifier, NonRigidParallaxChecker,
-    PASSIVE_EYES_OPEN_THRESHOLD, ParallaxConfig, ParallaxVerdict, V4lCamera, VisionError,
-    YuNetConfig, YuNetDetector, effective_match_threshold,
+    PASSIVE_EYES_OPEN_THRESHOLD, ParallaxConfig, ParallaxVerdict, PipeWireCamera, V4lCamera,
+    VisionError, YuNetConfig, YuNetDetector, effective_match_threshold,
 };
 use tracing::{debug, info, warn};
 
@@ -40,6 +40,40 @@ const LOW_LIGHT_ABORT_FRAMES: usize = 3;
 
 /// Maximum initial dark frames silently skipped while a newly opened V4L2 sensor stabilizes exposure.
 const MAX_COLD_SENSOR_DARK_FRAMES: usize = 6;
+
+/// Brief pause before retrying V4L2 open on `EBUSY` so cooperating apps (e.g. `charoface-gui`)
+/// finish releasing `/dev/video*` on screen lock before falling back to PipeWire.
+const EBUSY_RETRY_DELAY: Duration = Duration::from_millis(150);
+
+enum ActiveCamera {
+    V4l(V4lCamera),
+    PipeWire(PipeWireCamera),
+}
+
+impl ActiveCamera {
+    #[inline]
+    fn backend_name(&self) -> &'static str {
+        match self {
+            Self::V4l(_) => "v4l2",
+            Self::PipeWire(_) => "pipewire",
+        }
+    }
+
+    #[inline]
+    fn capture_frame_fast_gated(
+        &mut self,
+        min_luminance: f32,
+    ) -> Result<CapturedFrame, VisionError> {
+        match self {
+            Self::V4l(cam) => cam.capture_frame_fast_gated(min_luminance),
+            Self::PipeWire(cam) => cam.capture_frame_fast_gated(min_luminance),
+        }
+    }
+}
+
+fn is_ebusy(err: &VisionError) -> bool {
+    matches!(err, VisionError::CameraIo(io_err) if io_err.raw_os_error() == Some(libc::EBUSY))
+}
 
 /// Contract decoupling the async IPC server from concrete camera/ONNX inference.
 pub trait Authenticator: Send + Sync {
@@ -227,18 +261,59 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
         let poll_timeout = Duration::from_millis(request.timeout_ms().min(2000));
 
         // Claim a D-Bus pre-warmed camera (waiting cleanly if pre-warm is mid-open so we
-        // never race on /dev/video0 and hit EBUSY); otherwise open on demand with warmup=0.
+        // never race on /dev/video0 and hit EBUSY); otherwise open V4L2 on demand, retrying
+        // briefly on EBUSY and falling back to shared PipeWire capture if another app holds
+        // the webcam through PipeWire.
         let (mut camera, prewarmed, mut dark_skipped) = if let Some(ref pw) = self.prewarmer
             && let Some((cam, skipped)) = pw.take_or_wait(poll_timeout)
         {
-            (cam, true, skipped)
+            (ActiveCamera::V4l(cam), true, skipped)
         } else {
             let cam_cfg = CameraConfig::default()
                 .with_device(&self.config.camera_device)
                 .with_warmup_frames(0)
                 .with_timeout(Some(poll_timeout));
             match V4lCamera::open(&cam_cfg) {
-                Ok(cam) => (cam, false, 0usize),
+                Ok(cam) => (ActiveCamera::V4l(cam), false, 0usize),
+                Err(err) if is_ebusy(&err) => {
+                    debug!(
+                        device = %self.config.camera_device.display(),
+                        "V4L2 returned EBUSY; retrying briefly before PipeWire shared fallback"
+                    );
+                    std::thread::sleep(EBUSY_RETRY_DELAY);
+                    match V4lCamera::open(&cam_cfg) {
+                        Ok(cam) => (ActiveCamera::V4l(cam), false, 0usize),
+                        Err(retry_err) if is_ebusy(&retry_err) => {
+                            match PipeWireCamera::open_for_user(
+                                username,
+                                cam_cfg.width,
+                                cam_cfg.height,
+                                poll_timeout,
+                            ) {
+                                Ok(pw_cam) => (ActiveCamera::PipeWire(pw_cam), false, 0usize),
+                                Err(pw_err) => {
+                                    warn!(
+                                        device = %self.config.camera_device.display(),
+                                        v4l_error = %retry_err,
+                                        pipewire_error = %pw_err,
+                                        "Camera busy and PipeWire fallback unavailable"
+                                    );
+                                    return IpcResponse::AuthFailed {
+                                        reason: AuthFailureReason::CameraBusy,
+                                    };
+                                }
+                            }
+                        }
+                        Err(retry_err) => {
+                            warn!(device = %self.config.camera_device.display(), error = %retry_err, "Failed to open camera");
+                            return IpcResponse::AuthFailed {
+                                reason: AuthFailureReason::InternalError(format!(
+                                    "camera error: {retry_err}"
+                                )),
+                            };
+                        }
+                    }
+                }
                 Err(err) => {
                     warn!(device = %self.config.camera_device.display(), error = %err, "Failed to open camera");
                     return IpcResponse::AuthFailed {
@@ -453,6 +528,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                         info!(
                             user = username,
                             policy = ?active_policy,
+                            camera = camera.backend_name(),
                             similarity = best_similarity,
                             threshold = active_threshold,
                             consensus_frames = frames,
@@ -518,6 +594,7 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
         info!(
             user = username,
             policy = ?active_policy,
+            camera = camera.backend_name(),
             reason = ?reason,
             prewarmed,
             t_profile_ms,

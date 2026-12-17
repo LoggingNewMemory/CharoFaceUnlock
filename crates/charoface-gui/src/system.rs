@@ -85,6 +85,7 @@ pub enum ActionResult {
     Snapshot(Box<SystemSnapshot>),
     LiveAuth(LiveAuthOutcome),
     CommandFeedback(Result<String, String>),
+    ScreenLockChanged(bool),
 }
 
 /// Contract for querying and controlling the local CharoFaceUnlock installation.
@@ -597,6 +598,9 @@ fn format_failure_reason(reason: &AuthFailureReason) -> String {
         AuthFailureReason::UserNotEnrolled => "User is not enrolled yet".to_string(),
         AuthFailureReason::Unauthorized => "IPC peer rejected by SO_PEERCRED".to_string(),
         AuthFailureReason::InternalError(m) => format!("Daemon error: {m}"),
+        AuthFailureReason::CameraBusy => {
+            "Camera is held exclusively by another application.".to_string()
+        }
     }
 }
 

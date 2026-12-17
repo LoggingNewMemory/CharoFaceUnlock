@@ -87,6 +87,9 @@ fn fallback_notice(reason: &AuthFailureReason) -> Option<&'static str> {
             Some("Face unlock rejected (liveness failed); enter password.")
         }
         AuthFailureReason::Timeout => Some("Face unlock timed out; enter password."),
+        AuthFailureReason::CameraBusy => {
+            Some("Face unlock skipped (camera in use); enter password.")
+        }
         AuthFailureReason::UserNotEnrolled
         | AuthFailureReason::Unauthorized
         | AuthFailureReason::InternalError(_) => None,

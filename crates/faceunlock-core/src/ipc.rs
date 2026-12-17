@@ -112,6 +112,8 @@ pub enum AuthFailureReason {
     Timeout,
     /// Unexpected internal error inside the daemon.
     InternalError(String),
+    /// Camera device is exclusively held by another application (non-PipeWire V4L2).
+    CameraBusy,
 }
 
 /// Top-level IPC response envelope returned by `charoface`.

@@ -24,6 +24,7 @@ pub mod facemesh;
 pub mod frame;
 pub mod liveness;
 pub mod pipeline;
+pub mod pipewire_camera;
 pub mod recognition;
 pub mod runtime;
 pub mod temporal;
@@ -52,6 +53,7 @@ pub use liveness::{
 pub use pipeline::{
     AuthPipeline, AuthPipelineConfig, BlinkAuthPipeline, FrameAuthOutcome, LivenessPolicy,
 };
+pub use pipewire_camera::PipeWireCamera;
 pub use recognition::{MobileFaceNetConfig, MobileFaceNetEmbedder};
 pub use runtime::{InferenceConfig, OptimizationLevel};
 pub use temporal::{

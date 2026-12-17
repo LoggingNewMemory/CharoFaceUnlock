@@ -88,6 +88,7 @@ pub struct PreviewSample {
 /// Manages an optional background V4L2 capture / enrollment worker.
 pub struct CameraPreviewController {
     running: Arc<AtomicBool>,
+    preview_mode_active: Arc<AtomicBool>,
     mode: CameraMode,
     latest: Arc<Mutex<Option<PreviewSample>>>,
     enrollment_hud: Arc<Mutex<Option<EnrollmentHud>>>,
@@ -110,6 +111,7 @@ impl CameraPreviewController {
     pub fn new(device: PathBuf) -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),
+            preview_mode_active: Arc::new(AtomicBool::new(false)),
             mode: CameraMode::Idle,
             latest: Arc::new(Mutex::new(None)),
             enrollment_hud: Arc::new(Mutex::new(None)),
@@ -117,6 +119,15 @@ impl CameraPreviewController {
             worker: None,
             device,
         }
+    }
+
+    /// Returns handles allowing the D-Bus screen-lock watcher to immediately release `/dev/video*`
+    /// from its background thread even while Wayland suspends GUI repaints behind the lock screen.
+    pub fn lock_pause_handles(&self) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+        (
+            Arc::clone(&self.running),
+            Arc::clone(&self.preview_mode_active),
+        )
     }
 
     pub fn is_running(&self) -> bool {
@@ -175,6 +186,7 @@ impl CameraPreviewController {
     pub fn start_preview(&mut self, ctx: egui::Context) {
         self.stop();
         self.running.store(true, Ordering::SeqCst);
+        self.preview_mode_active.store(true, Ordering::SeqCst);
         self.mode = CameraMode::Preview;
         if let Ok(mut e) = self.error.lock() {
             *e = None;
@@ -265,6 +277,7 @@ impl CameraPreviewController {
     pub fn start_enrollment(&mut self, ctx: egui::Context, appearance: Appearance) {
         self.stop();
         self.running.store(true, Ordering::SeqCst);
+        self.preview_mode_active.store(false, Ordering::SeqCst);
         self.mode = CameraMode::Enroll(appearance);
         if let Ok(mut e) = self.error.lock() {
             *e = None;
@@ -528,6 +541,7 @@ impl CameraPreviewController {
     /// Stops capture immediately and releases `/dev/video*`.
     pub fn stop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
+        self.preview_mode_active.store(false, Ordering::SeqCst);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
         }

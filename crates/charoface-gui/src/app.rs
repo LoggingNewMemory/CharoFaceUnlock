@@ -18,6 +18,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -27,6 +28,7 @@ use faceunlock_core::{Appearance, AuthPolicy};
 use crate::camera_preview::{
     CameraMode, CameraPreviewController, EnrollmentHud, PreviewSample, list_v4l_devices,
 };
+use crate::lock_watcher::spawn_screen_lock_watcher;
 use crate::system::{ActionResult, LiveAuthOutcome, SystemBackend, SystemSnapshot};
 use crate::theme::{
     Palette, PillTone, apply_theme, font_semibold, load_brand_icon_texture, nav_item,
@@ -73,6 +75,8 @@ pub struct CharoGuiApp {
     pub status_banner: Option<(PillTone, String)>,
     pub available_cameras: Vec<PathBuf>,
     pub camera: CameraPreviewController,
+    paused_for_lock: Arc<AtomicBool>,
+    resume_preview_after_auth: bool,
     pub latest_preview: Option<PreviewSample>,
     pub latest_enroll_hud: Option<EnrollmentHud>,
     pub preview_texture: Option<egui::TextureHandle>,
@@ -93,6 +97,16 @@ impl CharoGuiApp {
         let pam_toggles = snapshot.pam_services.iter().map(|s| s.enabled).collect();
         let (tx, rx) = mpsc::channel();
         let available_cameras = list_v4l_devices();
+        let camera = CameraPreviewController::default();
+        let paused_for_lock = Arc::new(AtomicBool::new(false));
+        let (cam_running, preview_active) = camera.lock_pause_handles();
+        spawn_screen_lock_watcher(
+            cam_running,
+            preview_active,
+            Arc::clone(&paused_for_lock),
+            tx.clone(),
+            cc.egui_ctx.clone(),
+        );
 
         Self {
             backend,
@@ -106,7 +120,9 @@ impl CharoGuiApp {
             confirm_delete_profile: false,
             status_banner: None,
             available_cameras,
-            camera: CameraPreviewController::default(),
+            camera,
+            paused_for_lock,
+            resume_preview_after_auth: false,
             latest_preview: None,
             latest_enroll_hud: None,
             preview_texture: None,
@@ -139,6 +155,7 @@ impl CharoGuiApp {
                     self.spawn_refresh(ctx.clone());
                 }
                 AppCommand::TestLiveAuth => {
+                    self.resume_preview_after_auth = self.camera.mode() == CameraMode::Preview;
                     self.stop_camera_and_clear();
                     self.busy_action = true;
                     let prompt = match self.selected_policy {
@@ -333,6 +350,18 @@ impl CharoGuiApp {
                         LiveAuthOutcome::Failed { message } => {
                             self.status_banner = Some((PillTone::Error, message));
                         }
+                    }
+                    if self.resume_preview_after_auth {
+                        self.resume_preview_after_auth = false;
+                        self.camera.start_preview(ctx.clone());
+                    }
+                }
+                ActionResult::ScreenLockChanged(locked) => {
+                    if locked {
+                        self.latest_preview = None;
+                        self.preview_texture = None;
+                    } else if self.paused_for_lock.swap(false, Ordering::SeqCst) {
+                        self.camera.start_preview(ctx.clone());
                     }
                 }
                 ActionResult::CommandFeedback(res) => {

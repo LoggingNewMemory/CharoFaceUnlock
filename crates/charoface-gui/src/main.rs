@@ -16,6 +16,7 @@
 
 mod app;
 mod camera_preview;
+mod lock_watcher;
 mod system;
 mod theme;
 mod views;

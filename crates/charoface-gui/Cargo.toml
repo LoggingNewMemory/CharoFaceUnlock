@@ -16,3 +16,4 @@ faceunlock-vision.workspace = true
 image.workspace = true
 libc.workspace = true
 wuff = "0.2"
+zbus = { workspace = true, features = ["blocking-api"] }
