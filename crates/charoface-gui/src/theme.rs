@@ -263,29 +263,6 @@ pub fn status_pill(ui: &mut Ui, label: &str, tone: PillTone, with_dot: bool) {
         });
 }
 
-/// Renders a compact monospace chip (used for counts and metadata).
-pub fn mono_chip(ui: &mut Ui, label: &str, dot_color: Option<Color32>) {
-    Frame::new()
-        .fill(Palette::SURFACE_LOW)
-        .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
-        .corner_radius(CornerRadius::same(20))
-        .inner_margin(Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if let Some(color) = dot_color {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(6.5), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 3.0, color);
-                }
-                ui.label(
-                    RichText::new(label)
-                        .font(font_regular(11.5))
-                        .color(Palette::TEXT_PRIMARY),
-                );
-            });
-        });
-}
-
 /// Renders a rich espresso-brown primary action button.
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     let button = egui::Button::new(

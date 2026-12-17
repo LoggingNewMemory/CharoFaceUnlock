@@ -80,16 +80,8 @@ impl EnrollmentHud {
             awaiting_glasses_removal: false,
             glasses_clear_frames: 0,
             glasses_clear_required: 5,
-            stage_label: "Stage 1/3 · Center & Liveness".to_string(),
-            guidance: match mode {
-                EnrollmentMode::AutoDetect => {
-                    "Center your face inside the circle — glasses are detected automatically..."
-                        .to_string()
-                }
-                EnrollmentMode::Single(_) => {
-                    "Keep your face centered inside the circle...".to_string()
-                }
-            },
+            stage_label: "Position Your Face".to_string(),
+            guidance: "Center your face inside the circle...".to_string(),
             active_pose: None,
             pose_counts: [0; 5],
             frames_per_pose,
@@ -329,8 +321,14 @@ impl CameraPreviewController {
                 YuNetConfig::default(),
             ) {
                 Ok(d) => d,
-                Err(err) => {
-                    set_err(&error, &running, &ctx, format!("YuNet load failed: {err}"));
+                Err(_) => {
+                    set_err(
+                        &error,
+                        &running,
+                        &ctx,
+                        "Could not load face detection files. Please reinstall the app."
+                            .to_string(),
+                    );
                     return;
                 }
             };
@@ -339,12 +337,12 @@ impl CameraPreviewController {
                 FaceMeshConfig::default(),
             ) {
                 Ok(m) => m,
-                Err(err) => {
+                Err(_) => {
                     set_err(
                         &error,
                         &running,
                         &ctx,
-                        format!("FaceMesh load failed: {err}"),
+                        "Could not load face tracking files. Please reinstall the app.".to_string(),
                     );
                     return;
                 }
@@ -354,12 +352,13 @@ impl CameraPreviewController {
                 EyeStateConfig::default(),
             ) {
                 Ok(c) => c,
-                Err(err) => {
+                Err(_) => {
                     set_err(
                         &error,
                         &running,
                         &ctx,
-                        format!("Eye-state model load failed: {err}"),
+                        "Could not load blink detection files. Please reinstall the app."
+                            .to_string(),
                     );
                     return;
                 }
@@ -369,12 +368,13 @@ impl CameraPreviewController {
                 MobileFaceNetConfig::default(),
             ) {
                 Ok(e) => e,
-                Err(err) => {
+                Err(_) => {
                     set_err(
                         &error,
                         &running,
                         &ctx,
-                        format!("MobileFaceNet load failed: {err}"),
+                        "Could not load face recognition files. Please reinstall the app."
+                            .to_string(),
                     );
                     return;
                 }
@@ -442,71 +442,56 @@ impl CameraPreviewController {
                             && let Some(hud) = guard.as_mut()
                         {
                             match step {
-                                EnrollmentStep::LowLight { luminance } => {
-                                    hud.stage_label = "Lighting Check".to_string();
-                                    hud.guidance = format!(
-                                        "Too dark (luma {luminance:.0} < 40) — increase room or screen light."
-                                    );
+                                EnrollmentStep::LowLight { .. } => {
+                                    hud.stage_label = "More Light Needed".to_string();
+                                    hud.guidance =
+                                        "Lighting is too dim — brighten your room or screen."
+                                            .to_string();
                                 }
                                 EnrollmentStep::NoFace => {
                                     hud.guidance = if hud.awaiting_glasses_removal {
                                         "Take off your glasses and look back at the camera."
                                             .to_string()
                                     } else {
-                                        "No face detected — look straight at the camera."
-                                            .to_string()
+                                        "Look straight at the camera.".to_string()
                                     };
                                 }
-                                EnrollmentStep::MultipleFaces { count } => {
-                                    hud.guidance = format!(
-                                        "{count} faces detected — ensure only your face is in frame."
-                                    );
+                                EnrollmentStep::MultipleFaces { .. } => {
+                                    hud.guidance =
+                                        "Only one person should be in front of the camera."
+                                            .to_string();
                                 }
                                 EnrollmentStep::FaceTooSmall { .. } => {
                                     hud.guidance =
-                                        "Move slightly closer to the webcam.".to_string();
+                                        "Move a little closer to the camera.".to_string();
                                 }
                                 EnrollmentStep::FaceNotCentered { .. } => {
                                     hud.guidance =
-                                        "Center your face inside the viewfinder.".to_string();
+                                        "Center your face inside the circle.".to_string();
                                 }
-                                EnrollmentStep::SpoofRejected { liveness } => {
-                                    hud.stage_label = "Passive Liveness".to_string();
-                                    hud.guidance = format!(
-                                        "Hold still in even light (liveness {:.2} < 0.90; avoid heavy lens glare).",
-                                        liveness.real_probability()
-                                    );
+                                EnrollmentStep::SpoofRejected { .. } => {
+                                    hud.stage_label = "Hold Still".to_string();
+                                    hud.guidance =
+                                        "Hold still in even lighting and avoid strong reflections."
+                                            .to_string();
                                 }
                                 EnrollmentStep::MaskDetected { .. } => {
                                     hud.stage_label = "Remove Face Mask".to_string();
                                     hud.guidance =
-                                        "Face mask detected — please remove your mask before enrolling."
-                                            .to_string();
+                                        "Please remove your face mask to continue.".to_string();
                                 }
                                 EnrollmentStep::SunglassesDetected { .. } => {
                                     hud.stage_label = "Remove Sunglasses".to_string();
                                     hud.guidance =
-                                        "Sunglasses detected — please remove sunglasses (clear glasses are supported)."
+                                        "Please remove sunglasses (clear glasses are fine)."
                                             .to_string();
                                 }
                                 EnrollmentStep::FramingProgress {
-                                    stable_frames,
-                                    required,
-                                    glasses_detected,
-                                    ..
+                                    glasses_detected, ..
                                 } => {
                                     hud.glasses_detected = glasses_detected;
-                                    hud.stage_label = "Stage 1/3 · Framing & Liveness".to_string();
-                                    hud.guidance = if mode == EnrollmentMode::AutoDetect {
-                                        let g = if glasses_detected {
-                                            "glasses detected"
-                                        } else {
-                                            "no glasses"
-                                        };
-                                        format!("Hold steady ({stable_frames}/{required}) · {g}")
-                                    } else {
-                                        format!("Hold steady... ({stable_frames}/{required})")
-                                    };
+                                    hud.stage_label = "Position Your Face".to_string();
+                                    hud.guidance = "Hold steady...".to_string();
                                 }
                                 EnrollmentStep::BlinkProgress {
                                     appearance,
@@ -517,9 +502,8 @@ impl CameraPreviewController {
                                     hud.two_step = two_step;
                                     hud.glasses_detected = appearance == Appearance::WithGlasses;
                                     hud.blink_stage = true;
-                                    hud.stage_label = "Stage 2/3 · Blink Challenge".to_string();
-                                    hud.guidance =
-                                        "Blink slowly once to verify liveness".to_string();
+                                    hud.stage_label = "Blink Once".to_string();
+                                    hud.guidance = "Blink naturally once to continue.".to_string();
                                 }
                                 EnrollmentStep::BlinkVerified {
                                     appearance,
@@ -528,14 +512,9 @@ impl CameraPreviewController {
                                     hud.appearance = appearance;
                                     hud.two_step = two_step;
                                     hud.blink_stage = false;
-                                    hud.stage_label = if two_step {
-                                        "Step 1/2 · With Glasses".to_string()
-                                    } else {
-                                        "Stage 3/3 · 5-Angle Capture".to_string()
-                                    };
+                                    hud.stage_label = "Scan Your Face".to_string();
                                     hud.guidance =
-                                        "Blink verified! Follow the 5 natural gaze prompts..."
-                                            .to_string();
+                                        "Great! Follow the head direction prompts...".to_string();
                                 }
                                 EnrollmentStep::PoseGuide {
                                     appearance,
@@ -543,7 +522,6 @@ impl CameraPreviewController {
                                     target,
                                     current,
                                     captured,
-                                    required,
                                     pose_index,
                                     ..
                                 } => {
@@ -551,14 +529,8 @@ impl CameraPreviewController {
                                     hud.two_step = two_step;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
-                                    hud.stage_label = pose_stage_label(
-                                        appearance,
-                                        two_step,
-                                        pose_index + 1,
-                                        target,
-                                    );
-                                    hud.guidance =
-                                        format!("{} ({captured}/{required})", target.prompt());
+                                    hud.stage_label = pose_stage_label(appearance, two_step);
+                                    hud.guidance = target.prompt().to_string();
                                     hud.active_pose = Some(target);
                                     if pose_index < 5 {
                                         hud.pose_counts[pose_index] = captured;
@@ -572,7 +544,6 @@ impl CameraPreviewController {
                                     target,
                                     current,
                                     captured,
-                                    required,
                                     pose_index,
                                     ..
                                 } => {
@@ -580,14 +551,8 @@ impl CameraPreviewController {
                                     hud.two_step = two_step;
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
-                                    hud.stage_label = pose_stage_label(
-                                        appearance,
-                                        two_step,
-                                        pose_index + 1,
-                                        target,
-                                    );
-                                    hud.guidance =
-                                        format!("Captured {:?} ({captured}/{required})", target);
+                                    hud.stage_label = pose_stage_label(appearance, two_step);
+                                    hud.guidance = target.prompt().to_string();
                                     hud.active_pose = Some(target);
                                     if pose_index < 5 {
                                         hud.pose_counts[pose_index] = captured;
@@ -605,14 +570,11 @@ impl CameraPreviewController {
                                     hud.active_pose = None;
                                     hud.glasses_clear_frames = clear_frames;
                                     hud.glasses_clear_required = required;
-                                    hud.stage_label =
-                                        "Step 1/2 Complete · Take Off Your Glasses".to_string();
+                                    hud.stage_label = "Take Off Your Glasses".to_string();
                                     hud.guidance = if clear_frames > 0 {
-                                        format!(
-                                            "Glasses removed! Hold steady ({clear_frames}/{required}) — continuing automatically..."
-                                        )
+                                        "Glasses removed — hold steady to continue...".to_string()
                                     } else {
-                                        "Take off your glasses — scanning without glasses will continue automatically."
+                                        "Remove your glasses and look straight ahead to continue automatically."
                                             .to_string()
                                     };
                                 }
@@ -620,9 +582,9 @@ impl CameraPreviewController {
                                     hud.awaiting_glasses_removal = true;
                                     hud.blink_stage = true;
                                     hud.glasses_clear_frames = 0;
-                                    hud.stage_label = "Identity Check".to_string();
+                                    hud.stage_label = "Stay In Frame".to_string();
                                     hud.guidance =
-                                        "Face did not match Step 1 — please stay centered in front of the camera."
+                                        "Please make sure only you are looking at the camera."
                                             .to_string();
                                 }
                                 EnrollmentStep::GlassesRemovalVerified => {
@@ -631,19 +593,14 @@ impl CameraPreviewController {
                                     hud.appearance = Appearance::Standard;
                                     hud.pose_counts = [0; 5];
                                     hud.active_pose = Some(PoseTarget::Center);
-                                    hud.stage_label = "Step 2/2 · Without Glasses".to_string();
-                                    hud.guidance =
-                                        "Glasses removed! Continuing 5-angle scan automatically..."
-                                            .to_string();
+                                    hud.stage_label = "Scan Without Glasses".to_string();
+                                    hud.guidance = "Continuing scan without glasses...".to_string();
                                 }
                                 EnrollmentStep::Completed { entries } => {
                                     hud.awaiting_glasses_removal = false;
                                     hud.blink_stage = false;
-                                    hud.stage_label = "Enrollment Complete".to_string();
-                                    hud.guidance = format!(
-                                        "Captured {} embeddings! Saving profile via Polkit...",
-                                        entries.len()
-                                    );
+                                    hud.stage_label = "Setup Complete".to_string();
+                                    hud.guidance = "Saving your face data...".to_string();
                                     hud.pose_counts = [frames_per_pose; 5];
                                     hud.completed = Some(entries);
                                     running.store(false, Ordering::SeqCst);
@@ -708,23 +665,14 @@ impl Drop for CameraPreviewController {
     }
 }
 
-fn pose_stage_label(
-    appearance: Appearance,
-    two_step: bool,
-    pose_num: usize,
-    target: PoseTarget,
-) -> String {
+fn pose_stage_label(appearance: Appearance, two_step: bool) -> String {
     if two_step {
         match appearance {
-            Appearance::WithGlasses => {
-                format!("Step 1/2 (Glasses) · Pose {pose_num}/5 ({target:?})")
-            }
-            Appearance::Standard => {
-                format!("Step 2/2 (Without Glasses) · Pose {pose_num}/5 ({target:?})")
-            }
+            Appearance::WithGlasses => "Scan With Glasses".to_string(),
+            Appearance::Standard => "Scan Without Glasses".to_string(),
         }
     } else {
-        format!("Stage 3/3 · Pose {pose_num}/5 ({target:?})")
+        "Scan Your Face".to_string()
     }
 }
 

@@ -162,10 +162,9 @@ impl CharoGuiApp {
                     self.stop_camera_and_clear();
                     self.busy_action = true;
                     let prompt = match self.selected_policy {
-                        AuthPolicy::Passive => "Scanning face (No Blink / Passive MiniFASNet)...",
-                        AuthPolicy::Blink => "Look at the camera and blink once...",
-                        AuthPolicy::PassiveAndBlink => {
-                            "Look at the camera and blink once (Passive + Blink)..."
+                        AuthPolicy::Passive => "Looking for your face...",
+                        AuthPolicy::Blink | AuthPolicy::PassiveAndBlink => {
+                            "Look at the camera and blink once..."
                         }
                     };
                     self.status_banner =
@@ -211,7 +210,7 @@ impl CharoGuiApp {
                     self.status_banner = Some((
                         NavPage::FaceProfiles,
                         PillTone::Neutral,
-                        "Face enrollment cancelled; webcam released.".to_string(),
+                        "Face setup cancelled.".to_string(),
                     ));
                 }
                 AppCommand::RemoveProfile { glasses_only } => {
@@ -221,7 +220,7 @@ impl CharoGuiApp {
                     self.status_banner = Some((
                         NavPage::FaceProfiles,
                         PillTone::Gold,
-                        "Updating face profile via Polkit (pkexec)...".to_string(),
+                        "Removing saved face data...".to_string(),
                     ));
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
@@ -259,7 +258,7 @@ impl CharoGuiApp {
                     self.status_banner = Some((
                         self.active_page,
                         PillTone::Gold,
-                        "Syncing /etc/pam.d/* via Polkit (pkexec)...".to_string(),
+                        "Saving settings...".to_string(),
                     ));
                     thread::spawn(move || {
                         let res = backend.apply_pam_config(policy, timeout_ms, &selected_services);
@@ -286,7 +285,7 @@ impl CharoGuiApp {
                     self.status_banner = Some((
                         NavPage::PamServices,
                         PillTone::Gold,
-                        "Removing pam_faceunlock.so from /etc/pam.d/* via Polkit...".to_string(),
+                        "Disabling face unlock everywhere...".to_string(),
                     ));
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
@@ -306,7 +305,7 @@ impl CharoGuiApp {
                     self.status_banner = Some((
                         NavPage::DaemonModels,
                         PillTone::Gold,
-                        "Restarting charoface.service via Polkit...".to_string(),
+                        "Restarting background service...".to_string(),
                     ));
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
@@ -348,17 +347,11 @@ impl CharoGuiApp {
                 ActionResult::LiveAuth(outcome) => {
                     self.busy_action = false;
                     match outcome {
-                        LiveAuthOutcome::Authenticated {
-                            similarity,
-                            elapsed_ms,
-                        } => {
+                        LiveAuthOutcome::Authenticated { elapsed_ms } => {
                             self.status_banner = Some((
                                 NavPage::LivenessCamera,
                                 PillTone::Emerald,
-                                format!(
-                                    "Authenticated '{}' in {} ms (cosine similarity {:.3})",
-                                    self.snapshot.profile.username, elapsed_ms, similarity
-                                ),
+                                format!("Face recognized in {elapsed_ms} ms."),
                             ));
                         }
                         LiveAuthOutcome::Failed { message } => {
@@ -406,10 +399,7 @@ impl CharoGuiApp {
             self.status_banner = Some((
                 NavPage::FaceProfiles,
                 PillTone::Gold,
-                format!(
-                    "Captured {} embeddings — saving to profile via Polkit...",
-                    entries.len(),
-                ),
+                "Saving your face data...".to_string(),
             ));
             let backend = Arc::clone(&self.backend);
             let tx = self.tx.clone();
@@ -484,10 +474,10 @@ impl CharoGuiApp {
 
                 let items = [
                     (NavPage::Overview, "Overview"),
-                    (NavPage::FaceProfiles, "Face Profiles"),
-                    (NavPage::LivenessCamera, "Liveness & Camera"),
-                    (NavPage::PamServices, "PAM Services"),
-                    (NavPage::DaemonModels, "Daemon & Models"),
+                    (NavPage::FaceProfiles, "Face Profile"),
+                    (NavPage::LivenessCamera, "Camera"),
+                    (NavPage::PamServices, "Unlock Services"),
+                    (NavPage::DaemonModels, "System Service"),
                 ];
                 ui.spacing_mut().item_spacing.y = 6.0;
                 for (page, label) in items {

@@ -43,7 +43,6 @@ pub struct PamServiceEntry {
     pub subtitle: String,
     pub available: bool,
     pub enabled: bool,
-    pub raw_line: Option<String>,
 }
 
 /// Snapshot of local profile enrollment metadata queried via `SO_PEERCRED`-verified IPC.
@@ -53,8 +52,6 @@ pub struct ProfileSummary {
     pub profile_exists: bool,
     pub standard_vectors: usize,
     pub glasses_vectors: usize,
-    pub total_vectors: usize,
-    pub created_unix_secs: Option<u64>,
 }
 
 /// Complete read-only snapshot rendered by the GUI.
@@ -62,10 +59,8 @@ pub struct ProfileSummary {
 pub struct SystemSnapshot {
     pub daemon_online: bool,
     pub daemon_version: Option<String>,
-    pub daemon_ping_ms: Option<u64>,
     pub active_policy: AuthPolicy,
     pub pam_timeout_ms: u64,
-    pub socket_path: String,
     pub pam_so_size_kb: Option<u64>,
     pub models_dir: PathBuf,
     pub pam_services: Vec<PamServiceEntry>,
@@ -75,7 +70,7 @@ pub struct SystemSnapshot {
 /// Result returned from a live `IpcRequest::Authenticate` call.
 #[derive(Debug, Clone)]
 pub enum LiveAuthOutcome {
-    Authenticated { similarity: f32, elapsed_ms: u64 },
+    Authenticated { elapsed_ms: u64 },
     Failed { message: String },
 }
 
@@ -137,23 +132,18 @@ impl LinuxSystemBackend {
         }
     }
 
-    fn ping_daemon(&self) -> (bool, Option<String>, Option<u64>) {
-        let start = std::time::Instant::now();
+    fn ping_daemon(&self) -> (bool, Option<String>) {
         let Ok(mut stream) = UnixStream::connect(&self.socket_path) else {
-            return (false, None, None);
+            return (false, None);
         };
         let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
         if write_message(&mut stream, &IpcRequest::Ping).is_err() {
-            return (false, None, None);
+            return (false, None);
         }
         match read_message::<_, IpcResponse>(&mut stream) {
-            Ok(IpcResponse::Pong { version }) => (
-                true,
-                Some(version),
-                Some(start.elapsed().as_millis() as u64),
-            ),
-            _ => (false, None, None),
+            Ok(IpcResponse::Pong { version }) => (true, Some(version)),
+            _ => (false, None),
         }
     }
 
@@ -174,15 +164,12 @@ impl LinuxSystemBackend {
                 enrolled,
                 standard_vectors,
                 glasses_vectors,
-                total_vectors,
-                created_unix_secs,
+                ..
             } => Some(ProfileSummary {
                 username,
                 profile_exists: enrolled,
                 standard_vectors,
                 glasses_vectors,
-                total_vectors,
-                created_unix_secs,
             }),
             _ => None,
         }
@@ -232,47 +219,39 @@ impl LinuxSystemBackend {
         }
 
         let kde_sub = if kde_uses_face {
-            "Native kde-face direct unlock (no Unlock button)".to_string()
+            "Unlocks your screen automatically without pressing Unlock".to_string()
         } else {
-            "kscreenlocker auto-starts on wake".to_string()
+            "Unlocks your screen when waking up".to_string()
         };
 
         let entries = vec![
             PamServiceEntry {
                 id: "kde".to_string(),
-                display_name: if kde_uses_face {
-                    "KDE Lock Screen (kde-face)".to_string()
-                } else {
-                    "KDE Lock Screen (kde)".to_string()
-                },
+                display_name: "Lock Screen".to_string(),
                 subtitle: kde_sub,
                 available: kde_available,
                 enabled: kde_enabled,
-                raw_line: kde_line,
             },
             PamServiceEntry {
                 id: "polkit-1".to_string(),
-                display_name: "Polkit Elevation (polkit-1)".to_string(),
-                subtitle: "Desktop administrator prompts".to_string(),
+                display_name: "Administrator Prompts".to_string(),
+                subtitle: "Approve system settings and app installs with your face".to_string(),
                 available: self.service_available("polkit-1"),
                 enabled: polkit_line.is_some(),
-                raw_line: polkit_line,
             },
             PamServiceEntry {
                 id: dm_id.to_string(),
-                display_name: format!("Display Manager ({dm_id})"),
-                subtitle: "Boot login · press Enter to scan".to_string(),
+                display_name: "Login Screen".to_string(),
+                subtitle: "Sign in at startup — press Enter to scan your face".to_string(),
                 available: dm_available,
                 enabled: dm_line.is_some(),
-                raw_line: dm_line,
             },
             PamServiceEntry {
                 id: "sudo".to_string(),
-                display_name: "Terminal Sudo (sudo)".to_string(),
-                subtitle: "CLI authentication prompts".to_string(),
+                display_name: "Terminal (sudo)".to_string(),
+                subtitle: "Verify administrator commands in the terminal".to_string(),
                 available: self.service_available("sudo"),
                 enabled: sudo_line.is_some(),
-                raw_line: sudo_line,
             },
         ];
 
@@ -303,8 +282,6 @@ impl LinuxSystemBackend {
                 profile_exists: true,
                 standard_vectors: profile.count_for_appearance(Appearance::Standard),
                 glasses_vectors: profile.count_for_appearance(Appearance::WithGlasses),
-                total_vectors: profile.entries().len(),
-                created_unix_secs: Some(profile.created_unix_secs()),
             };
         }
 
@@ -313,15 +290,13 @@ impl LinuxSystemBackend {
             profile_exists: false,
             standard_vectors: 0,
             glasses_vectors: 0,
-            total_vectors: 0,
-            created_unix_secs: None,
         }
     }
 }
 
 impl SystemBackend for LinuxSystemBackend {
     fn collect_snapshot(&self) -> SystemSnapshot {
-        let (daemon_online, daemon_version, daemon_ping_ms) = self.ping_daemon();
+        let (daemon_online, daemon_version) = self.ping_daemon();
         let (pam_services, active_policy, pam_timeout_ms) = self.inspect_pam_services();
         let models_dir = resolve_models_dir();
         let profile = self.inspect_profile();
@@ -331,10 +306,8 @@ impl SystemBackend for LinuxSystemBackend {
         SystemSnapshot {
             daemon_online,
             daemon_version,
-            daemon_ping_ms,
             active_policy,
             pam_timeout_ms,
-            socket_path: self.socket_path.display().to_string(),
             pam_so_size_kb,
             models_dir,
             pam_services,
@@ -359,9 +332,11 @@ impl SystemBackend for LinuxSystemBackend {
 
         let mut stream = match UnixStream::connect(&self.socket_path) {
             Ok(s) => s,
-            Err(err) => {
+            Err(_) => {
                 return LiveAuthOutcome::Failed {
-                    message: format!("Cannot reach charoface ({err})"),
+                    message:
+                        "Background service is not running. Start or restart it in System Service."
+                            .to_string(),
                 };
             }
         };
@@ -369,29 +344,24 @@ impl SystemBackend for LinuxSystemBackend {
         let _ = stream.set_read_timeout(Some(io_timeout));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
-        if let Err(err) = write_message(&mut stream, &req) {
+        if write_message(&mut stream, &req).is_err() {
             return LiveAuthOutcome::Failed {
-                message: format!("IPC send error: {err}"),
+                message: "Could not communicate with the background service.".to_string(),
             };
         }
 
         match read_message::<_, IpcResponse>(&mut stream) {
-            Ok(IpcResponse::AuthSuccess {
-                similarity,
-                elapsed_ms,
-                ..
-            }) => LiveAuthOutcome::Authenticated {
-                similarity,
-                elapsed_ms,
-            },
+            Ok(IpcResponse::AuthSuccess { elapsed_ms, .. }) => {
+                LiveAuthOutcome::Authenticated { elapsed_ms }
+            }
             Ok(IpcResponse::AuthFailed { reason }) => LiveAuthOutcome::Failed {
                 message: format_failure_reason(&reason),
             },
-            Ok(other) => LiveAuthOutcome::Failed {
-                message: format!("Unexpected daemon response: {other:?}"),
+            Ok(_) => LiveAuthOutcome::Failed {
+                message: "Unexpected response from the background service.".to_string(),
             },
-            Err(err) => LiveAuthOutcome::Failed {
-                message: format!("IPC read error: {err}"),
+            Err(_) => LiveAuthOutcome::Failed {
+                message: "Lost connection to the background service.".to_string(),
             },
         }
     }
@@ -403,8 +373,7 @@ impl SystemBackend for LinuxSystemBackend {
         services: &[String],
     ) -> Result<String, String> {
         let script = self.setup_script.as_ref().ok_or_else(|| {
-            "setup.sh not found next to the binary or in /usr/share/faceunlock/setup.sh."
-                .to_string()
+            "Setup helper script not found. Reinstall Charo Face Unlock to restore it.".to_string()
         })?;
 
         if services.is_empty() {
@@ -427,19 +396,14 @@ impl SystemBackend for LinuxSystemBackend {
                 "-y",
             ])
             .output()
-            .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
+            .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
 
         if out.status.success() {
-            Ok(format!(
-                "Synced PAM ({}, {}ms) -> enabled: {}",
-                policy_label(policy),
-                timeout_ms,
-                services.join(", ")
-            ))
+            Ok(format!("Settings saved ({}).", policy_label(policy)))
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if stderr.is_empty() {
-                "Privileged PAM update cancelled or failed.".to_string()
+                "Saving settings was cancelled or failed.".to_string()
             } else {
                 stderr
             })
@@ -448,22 +412,21 @@ impl SystemBackend for LinuxSystemBackend {
 
     fn remove_all_pam(&self) -> Result<String, String> {
         let script = self.setup_script.as_ref().ok_or_else(|| {
-            "setup.sh not found next to the binary or in /usr/share/faceunlock/setup.sh."
-                .to_string()
+            "Setup helper script not found. Reinstall Charo Face Unlock to restore it.".to_string()
         })?;
 
         let out = Command::new("pkexec")
             .arg(script)
             .arg("--remove-pam")
             .output()
-            .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
+            .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
 
         if out.status.success() {
-            Ok("Removed pam_faceunlock.so from all PAM services.".to_string())
+            Ok("Face unlock has been disabled for all sign-in prompts.".to_string())
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if stderr.is_empty() {
-                "PAM removal cancelled or failed.".to_string()
+                "Action cancelled or failed.".to_string()
             } else {
                 stderr
             })
@@ -507,33 +470,15 @@ impl SystemBackend for LinuxSystemBackend {
         }
         let out = cmd
             .output()
-            .map_err(|e| format!("Failed to invoke pkexec faceunlock-ctl: {e}"))?;
+            .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
         let _ = fs::remove_file(&tmp_path);
 
         if out.status.success() {
-            let std_n = entries
-                .iter()
-                .filter(|e| e.appearance() == Appearance::Standard)
-                .count();
-            let glass_n = entries
-                .iter()
-                .filter(|e| e.appearance() == Appearance::WithGlasses)
-                .count();
-            let summary = match (std_n > 0, glass_n > 0) {
-                (true, true) => format!(
-                    "Saved {} embeddings for '{username}' ({std_n} standard + {glass_n} with glasses).",
-                    entries.len()
-                ),
-                (false, true) => {
-                    format!("Saved {glass_n} 'with glasses' embeddings for '{username}'.")
-                }
-                _ => format!("Saved {std_n} standard embeddings for '{username}'."),
-            };
-            Ok(summary)
+            Ok("Face data saved".to_string())
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if stderr.is_empty() {
-                "Saving enrolled face profile was cancelled or failed.".to_string()
+                "Saving face data was cancelled or failed.".to_string()
             } else {
                 stderr
             })
@@ -548,20 +493,18 @@ impl SystemBackend for LinuxSystemBackend {
         }
         let out = cmd
             .output()
-            .map_err(|e| format!("Failed to invoke pkexec faceunlock-ctl: {e}"))?;
+            .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
 
         if out.status.success() {
             if glasses_only {
-                Ok(format!(
-                    "Removed 'With Glasses' appearance for '{username}'."
-                ))
+                Ok("Glasses face data removed.".to_string())
             } else {
-                Ok(format!("Deleted enrolled face profile for '{username}'."))
+                Ok("Saved face data has been removed.".to_string())
             }
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if stderr.is_empty() {
-                "Profile removal cancelled or failed.".to_string()
+                "Removing face data was cancelled or failed.".to_string()
             } else {
                 stderr
             })
@@ -572,14 +515,14 @@ impl SystemBackend for LinuxSystemBackend {
         let out = Command::new("pkexec")
             .args(["systemctl", "restart", "charoface"])
             .output()
-            .map_err(|e| format!("Failed to invoke pkexec systemctl: {e}"))?;
+            .map_err(|e| format!("Failed to request administrator permission: {e}"))?;
 
         if out.status.success() {
-            Ok("Restarted charoface.service.".to_string())
+            Ok("Background service restarted.".to_string())
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if stderr.is_empty() {
-                "Daemon restart cancelled or failed.".to_string()
+                "Restarting background service was cancelled or failed.".to_string()
             } else {
                 stderr
             })
@@ -589,9 +532,9 @@ impl SystemBackend for LinuxSystemBackend {
 
 pub fn policy_label(policy: AuthPolicy) -> &'static str {
     match policy {
-        AuthPolicy::PassiveAndBlink => "Passive + Blink",
-        AuthPolicy::Blink => "Blink Only",
-        AuthPolicy::Passive => "No Blink",
+        AuthPolicy::PassiveAndBlink => "Anti-Spoof + Blink",
+        AuthPolicy::Blink => "Blink to Unlock",
+        AuthPolicy::Passive => "Fast Hands-Free",
     }
 }
 
@@ -605,14 +548,20 @@ pub fn policy_to_setup_mode(policy: AuthPolicy) -> &'static str {
 
 fn format_failure_reason(reason: &AuthFailureReason) -> String {
     match reason {
-        AuthFailureReason::Timeout => "Timed out waiting for face / blink".to_string(),
-        AuthFailureReason::LowLight => "Skipped: ambient lighting too dark".to_string(),
-        AuthFailureReason::SpoofDetected => "Blocked: spoof / screen artifact detected".to_string(),
-        AuthFailureReason::UserNotEnrolled => "User is not enrolled yet".to_string(),
-        AuthFailureReason::Unauthorized => "IPC peer rejected by SO_PEERCRED".to_string(),
-        AuthFailureReason::InternalError(m) => format!("Daemon error: {m}"),
+        AuthFailureReason::Timeout => "Could not recognize your face in time.".to_string(),
+        AuthFailureReason::LowLight => "Lighting is too dark for face unlock.".to_string(),
+        AuthFailureReason::SpoofDetected => {
+            "Verification failed — please look directly at the camera.".to_string()
+        }
+        AuthFailureReason::UserNotEnrolled => {
+            "No face data found. Set up your face in Face Profile first.".to_string()
+        }
+        AuthFailureReason::Unauthorized => {
+            "Permission denied by the background service.".to_string()
+        }
+        AuthFailureReason::InternalError(m) => format!("Something went wrong: {m}"),
         AuthFailureReason::CameraBusy => {
-            "Camera is held exclusively by another application.".to_string()
+            "Your camera is currently in use by another app.".to_string()
         }
     }
 }

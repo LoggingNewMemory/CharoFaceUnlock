@@ -28,9 +28,8 @@ use crate::app::{AppCommand, CharoGuiApp, NavPage};
 use crate::camera_preview::{CameraMode, EnrollmentHud};
 use crate::theme::{
     Palette, PillTone, RadialRingState, card_frame, draw_radial_enrollment_ring, font_regular,
-    font_semibold, mono_chip, primary_button, radio_mode_card, secondary_button,
-    small_primary_button, soft_divider, split_row, split_row_centered, status_pill, subtile_frame,
-    toggle_switch,
+    font_semibold, primary_button, radio_mode_card, secondary_button, small_primary_button,
+    soft_divider, split_row, split_row_centered, status_pill, subtile_frame, toggle_switch,
 };
 
 /// Renders the currently selected sidebar page.
@@ -105,16 +104,16 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
             36.0,
             |ui| {
                 ui.label(
-                    RichText::new("V4L2 Camera & Verification Preview")
+                    RichText::new("Camera Preview")
                         .font(font_semibold(15.5))
                         .color(Palette::TEXT_PRIMARY),
                 );
             },
             |ui| {
                 let preview_label = if preview_running {
-                    "Stop Preview"
+                    "Hide Preview"
                 } else {
-                    "Live Preview"
+                    "Show Preview"
                 };
                 if ui
                     .add_enabled_ui(!app.busy_action, |ui| secondary_button(ui, preview_label))
@@ -236,7 +235,7 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                 });
             },
             |ui| {
-                if secondary_button(ui, "Cancel Enrollment").clicked() {
+                if secondary_button(ui, "Cancel").clicked() {
                     cancel_now = true;
                 }
             },
@@ -290,35 +289,30 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
 
         ui.add_space(10.0);
 
-        // Progress chips: removal status while waiting for glasses off, otherwise 5-pose chips
+        // Progress chips: removal status while waiting for glasses off, otherwise 5 pose chips
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             if hud.awaiting_glasses_removal {
-                status_pill(ui, "With Glasses · Saved", PillTone::Emerald, true);
+                status_pill(ui, "With Glasses Complete", PillTone::Emerald, true);
                 let label = if hud.glasses_clear_frames > 0 {
-                    format!(
-                        "Confirming glasses removed {}/{}",
-                        hud.glasses_clear_frames, hud.glasses_clear_required
-                    )
+                    "Confirming glasses removed..."
                 } else {
-                    "Waiting for glasses to be taken off...".to_string()
+                    "Waiting for glasses to be removed..."
                 };
-                status_pill(ui, &label, PillTone::Gold, false);
+                status_pill(ui, label, PillTone::Gold, false);
             } else {
                 for (i, pose) in PoseTarget::ALL.iter().enumerate() {
                     let count = hud.pose_counts[i];
                     let req = hud.frames_per_pose;
-                    let tone = if count >= req {
+                    let done = count >= req;
+                    let tone = if done {
                         PillTone::Emerald
                     } else if hud.active_pose == Some(*pose) {
                         PillTone::Gold
                     } else {
                         PillTone::Neutral
                     };
-                    status_pill(ui, &format!("{pose:?} {count}/{req}"), tone, count >= req);
-                }
-                if let (Some(yaw), Some(pitch)) = (hud.yaw_deg, hud.pitch_deg) {
-                    mono_chip(ui, &format!("Yaw {yaw:+.1}° · Pitch {pitch:+.1}°"), None);
+                    status_pill(ui, &format!("{pose:?}"), tone, done);
                 }
             }
         });
@@ -340,7 +334,6 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         let profile_exists = profile.profile_exists;
         let std_count = profile.standard_vectors;
         let glasses_count = profile.glasses_vectors;
-        let total_count = profile.total_vectors;
         let enrolling = matches!(app.camera.mode(), CameraMode::Enroll(_));
 
         split_row_centered(
@@ -350,20 +343,19 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
-                        RichText::new("Face Profile")
+                        RichText::new("Your Face Data")
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
-                    let created_note = profile
-                        .created_unix_secs
-                        .map(|ts| format!(" · enrolled unix {ts}"))
-                        .unwrap_or_default();
+                    let account_line = if profile_exists {
+                        format!("Saved locally on this device for {username}")
+                    } else {
+                        format!("Not set up yet for {username}")
+                    };
                     ui.label(
-                        RichText::new(format!(
-                            "{username}.bin · {total_count} vectors · chmod 0600{created_note}"
-                        ))
-                        .font(font_regular(11.5))
-                        .color(Palette::TEXT_SECONDARY),
+                        RichText::new(account_line)
+                            .font(font_regular(11.5))
+                            .color(Palette::TEXT_SECONDARY),
                     );
                 });
             },
@@ -371,7 +363,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 let btn_label = if profile_exists {
                     "Re-enroll Face"
                 } else {
-                    "Enroll Face"
+                    "Set Up Face"
                 };
                 if ui
                     .add_enabled_ui(!app.busy_action && !enrolling, |ui| {
@@ -392,25 +384,20 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui.set_min_width(ui.available_width());
             let (status_title, status_sub) = match (std_count > 0, glasses_count > 0) {
                 (true, true) => (
-                    "Standard + With Glasses",
-                    format!(
-                        "{total_count} vectors ({std_count} standard · {glasses_count} glasses) — both appearances active"
-                    ),
+                    "Ready (With & Without Glasses)",
+                    "Face unlock is ready whether you are wearing glasses or not.",
                 ),
                 (true, false) => (
-                    "Standard",
-                    format!(
-                        "{std_count} vectors enrolled — wear glasses during Re-enroll to include glasses automatically"
-                    ),
+                    "Ready",
+                    "Your face is registered. Wear your glasses during re-enrollment if you also want glasses support.",
                 ),
                 (false, true) => (
-                    "With Glasses",
-                    format!("{glasses_count} vectors enrolled"),
+                    "Ready (With Glasses)",
+                    "Your face is registered with glasses.",
                 ),
                 (false, false) => (
-                    "Not Enrolled",
-                    "Click Enroll Face — glasses are detected automatically if worn, then removed for standard scan."
-                        .to_string(),
+                    "Not Set Up",
+                    "Click Set Up Face to begin. If you wear glasses, you will be guided to scan both with and without them.",
                 ),
             };
 
@@ -438,7 +425,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 36.0,
                 |ui| {
                     ui.label(
-                        RichText::new("Delete all stored embeddings for this user")
+                        RichText::new("Remove saved face data for this account")
                             .font(font_regular(11.5))
                             .color(Palette::TEXT_MUTED),
                     );
@@ -448,7 +435,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.add_enabled_ui(!app.busy_action && !enrolling, |ui| {
                         if app.confirm_delete_profile {
                             let del_btn = egui::Button::new(
-                                RichText::new("Confirm Delete")
+                                RichText::new("Confirm Remove")
                                     .font(font_semibold(12.0))
                                     .color(Palette::ERROR_TEXT),
                             )
@@ -462,7 +449,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                             if secondary_button(ui, "Cancel").clicked() {
                                 app.confirm_delete_profile = false;
                             }
-                        } else if secondary_button(ui, "Remove Profile").clicked() {
+                        } else if secondary_button(ui, "Remove Face Data").clicked() {
                             app.confirm_delete_profile = true;
                         }
                     });
@@ -494,14 +481,16 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
-                        RichText::new("Liveness Mode")
+                        RichText::new("Unlock Security")
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
                     ui.label(
-                        RichText::new("Synced with /etc/pam.d/* and charoface")
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
+                        RichText::new(
+                            "Choose how strictly face unlock verifies that you are really there.",
+                        )
+                        .font(font_regular(11.5))
+                        .color(Palette::TEXT_SECONDARY),
                     );
                 });
             },
@@ -512,7 +501,7 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                         if secondary_button(ui, "Discard").clicked() {
                             discard_now = true;
                         }
-                        if small_primary_button(ui, "Apply Changes").clicked() {
+                        if small_primary_button(ui, "Save Changes").clicked() {
                             apply_now = true;
                         }
                     });
@@ -524,8 +513,8 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         if radio_mode_card(
             ui,
             app.selected_policy == AuthPolicy::PassiveAndBlink,
-            "Passive + Blink (Recommended)",
-            "MiniFASNet (>= 0.90) + 4-frame 3D parallax + eye-state blink (<= 0.25) + 3-of-5 consensus.",
+            "Anti-Spoof + Blink (Recommended)",
+            "Requires a natural blink and checks for photos or screens. Strongest protection.",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::PassiveAndBlink
@@ -538,8 +527,8 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         if radio_mode_card(
             ui,
             app.selected_policy == AuthPolicy::Blink,
-            "Blink Only",
-            "Batched MRL eye-state CNN blink (<= 0.25) + 4-frame 3D parallax + 3-of-5 match consensus.",
+            "Blink to Unlock",
+            "Requires a natural blink to unlock. Blocks photos and handles strong glasses glare well.",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::Blink
@@ -552,8 +541,8 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
         if radio_mode_card(
             ui,
             app.selected_policy == AuthPolicy::Passive,
-            "No Blink (Hands-free)",
-            "MiniFASNet (>= 0.90) + awake-eye (>= 0.45) + 4-frame 3D parallax + 3-of-5 consensus.",
+            "Fast Hands-Free (No Blink)",
+            "Unlocks automatically as soon as you look at your screen. Fastest experience, lower spoof protection.",
         )
         .clicked()
             && app.selected_policy != AuthPolicy::Passive
@@ -583,12 +572,12 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
-                        RichText::new("Linux-PAM Services")
+                        RichText::new("Where to Use Face Unlock")
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
                     ui.label(
-                        RichText::new("Enable face unlock per authentication stack")
+                        RichText::new("Turn face unlock on or off for each sign-in prompt")
                             .font(font_regular(11.5))
                             .color(Palette::TEXT_SECONDARY),
                     );
@@ -598,7 +587,7 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                 if app.pam_dirty
                     && ui
                         .add_enabled_ui(!app.busy_action, |ui| {
-                            small_primary_button(ui, "Apply PAM")
+                            small_primary_button(ui, "Save Changes")
                         })
                         .inner
                         .clicked()
@@ -675,7 +664,7 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("charoface Daemon")
+                        RichText::new("Background Service")
                             .font(font_semibold(15.5))
                             .color(Palette::TEXT_PRIMARY),
                     );
@@ -686,10 +675,10 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
             },
             |ui| {
                 ui.add_enabled_ui(!app.busy_action, |ui| {
-                    if secondary_button(ui, "Ping").clicked() {
+                    if secondary_button(ui, "Check Status").clicked() {
                         trigger_refresh = true;
                     }
-                    if small_primary_button(ui, "Restart Daemon").clicked() {
+                    if small_primary_button(ui, "Restart Service").clicked() {
                         trigger_restart = true;
                     }
                 });
@@ -699,21 +688,20 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
 
         subtile_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            kv_row(ui, "Socket", &app.snapshot.socket_path);
-            let ping_text = match (&app.snapshot.daemon_version, app.snapshot.daemon_ping_ms) {
-                (Some(v), Some(ms)) => format!("v{v} · Pong ({ms} ms) · SO_PEERCRED (RootOrSelf)"),
-                _ => "Offline · SO_PEERCRED (RootOrSelf)".to_string(),
+            let status_text = match &app.snapshot.daemon_version {
+                Some(v) if app.snapshot.daemon_online => format!("Running (v{v})"),
+                _ => "Stopped".to_string(),
             };
-            kv_row(ui, "Daemon IPC", &ping_text);
-            let pam_text = app
-                .snapshot
-                .pam_so_size_kb
-                .map(|kb| format!("pam_faceunlock.so ({kb} KB)"))
-                .unwrap_or_else(|| "pam_faceunlock.so (not installed)".to_string());
-            kv_row(ui, "PAM Module", &pam_text);
+            kv_row(ui, "Service Status", &status_text);
+            let pam_text = if app.snapshot.pam_so_size_kb.is_some() {
+                "Installed"
+            } else {
+                "Not installed"
+            };
+            kv_row(ui, "System Sign-in Module", pam_text);
             kv_row(
                 ui,
-                "Models Dir",
+                "Models Folder",
                 &app.snapshot.models_dir.display().to_string(),
             );
         });
@@ -739,13 +727,13 @@ fn render_face_profiles(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui.vertical(|ui| {
                 render_page_title(
                     ui,
-                    "Face Profiles",
-                    "Enroll and manage 5-angle biometric embeddings for standard and glasses appearances.",
+                    "Face Profile",
+                    "Set up your face to unlock your computer quickly and securely.",
                 );
             });
         },
         |ui| {
-            if secondary_button(ui, "Refresh Profile").clicked() {
+            if secondary_button(ui, "Refresh").clicked() {
                 app.queue_command(AppCommand::RefreshSnapshot);
             }
         },
@@ -778,8 +766,8 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui.vertical(|ui| {
                 render_page_title(
                     ui,
-                    "Liveness & Camera",
-                    "Preview V4L2 camera framing and test live authentication.",
+                    "Camera",
+                    "Choose your webcam, check your framing, and test face unlock.",
                 );
             });
         },
@@ -787,7 +775,7 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
             let label = if busy {
                 "Scanning..."
             } else {
-                "Test Live Auth"
+                "Test Face Unlock"
             };
             if ui
                 .add_enabled_ui(!busy && daemon_online, |ui| primary_button(ui, label))
@@ -807,7 +795,7 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
         ui.add_space(12.0);
     }
 
-    // Vertically centered V4L2 device selector card
+    // Vertically centered camera device selector card
     let mut new_device = None;
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -816,7 +804,7 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
             28.0,
             |ui| {
                 ui.label(
-                    RichText::new("V4L2 Camera Device")
+                    RichText::new("Camera Device")
                         .font(font_semibold(14.5))
                         .color(Palette::TEXT_PRIMARY),
                 );
@@ -850,8 +838,8 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
 fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_page_title(
         ui,
-        "PAM Services",
-        "Control which Linux-PAM authentication stacks invoke pam_faceunlock.so.",
+        "Unlock Services",
+        "Choose where face unlock is enabled on your system.",
     );
     ui.add_space(10.0);
     if render_banner_if_any(app, ui) {
@@ -866,25 +854,28 @@ fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(
-            RichText::new("Active PAM Configuration Lines")
+            RichText::new("Current Sign-In Status")
                 .font(font_semibold(15.0))
                 .color(Palette::TEXT_PRIMARY),
         );
         ui.add_space(8.0);
         for svc in &app.snapshot.pam_services {
-            let line = svc
-                .raw_line
-                .as_deref()
-                .unwrap_or("(disabled — password only)");
-            kv_row(ui, &svc.id, line);
+            let status = if !svc.available {
+                "Not available"
+            } else if svc.enabled {
+                "Face unlock enabled"
+            } else {
+                "Password only"
+            };
+            kv_row(ui, &svc.display_name, status);
         }
         ui.add_space(12.0);
         ui.add_enabled_ui(!app.busy_action, |ui| {
             ui.horizontal(|ui| {
-                if primary_button(ui, "Sync Selected Services").clicked() {
+                if primary_button(ui, "Save Changes").clicked() {
                     apply_now = true;
                 }
-                if secondary_button(ui, "Remove From All PAM Files").clicked() {
+                if secondary_button(ui, "Disable Everywhere").clicked() {
                     remove_all = true;
                 }
             });
@@ -901,8 +892,8 @@ fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {
 fn render_daemon_models(app: &mut CharoGuiApp, ui: &mut Ui) {
     render_page_title(
         ui,
-        "Daemon & Models",
-        "Inspect charoface daemon status, IPC socket, and active paths.",
+        "System Service",
+        "Check the status of the background face unlock service.",
     );
     ui.add_space(10.0);
     if render_banner_if_any(app, ui) {
