@@ -113,8 +113,6 @@ impl Palette {
 
     // Camera viewfinder
     pub const VIEWPORT_BG: Color32 = Color32::from_rgb(0x30, 0x1A, 0x0D);
-    pub const VIEWPORT_HUD: Color32 = Color32::from_rgba_premultiplied(0x22, 0x12, 0x09, 0xCC);
-    pub const VIEWPORT_HUD_TEXT: Color32 = Color32::from_rgb(0xF6, 0xEF, 0xEC);
 
     // Disabled switch track
     pub const SWITCH_OFF: Color32 = Color32::from_rgb(0xDF, 0xD9, 0xD6);

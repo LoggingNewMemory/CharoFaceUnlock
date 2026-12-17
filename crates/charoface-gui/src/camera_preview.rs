@@ -29,9 +29,9 @@ use eframe::egui;
 use faceunlock_core::{Appearance, BoundingBox, EnrolledEmbedding, Point2D, PoseTarget};
 use faceunlock_vision::{
     CameraConfig, EnrollmentConfig, EnrollmentSession, EnrollmentStep, EyeBlinkConfig,
-    EyeStateClassifier, EyeStateConfig, FaceDetector, FaceMeshConfig, FaceMeshDetector,
-    FrameSource, InferenceConfig, LivenessDetector, MiniFasNetEnsemble, MobileFaceNetConfig,
-    MobileFaceNetEmbedder, MrlEyeStateClassifier, V4lCamera, YuNetConfig, YuNetDetector,
+    EyeStateConfig, FaceDetector, FaceMeshConfig, FaceMeshDetector, FrameSource, InferenceConfig,
+    MiniFasNetEnsemble, MobileFaceNetConfig, MobileFaceNetEmbedder, MrlEyeStateClassifier,
+    V4lCamera, YuNetConfig, YuNetDetector,
 };
 
 use crate::system::resolve_models_dir;
@@ -74,19 +74,15 @@ impl EnrollmentHud {
     }
 }
 
-/// Latest processed camera frame & telemetry emitted by the worker thread.
+/// Latest processed camera frame & overlay landmarks emitted by the worker thread.
 #[derive(Clone)]
 pub struct PreviewSample {
     pub image: egui::ColorImage,
     pub width: u32,
     pub height: u32,
-    pub luminance: f32,
     pub bbox: Option<BoundingBox>,
     pub left_eye_center: Option<Point2D>,
     pub right_eye_center: Option<Point2D>,
-    pub eye_open_left: Option<f32>,
-    pub eye_open_right: Option<f32>,
-    pub liveness_real: Option<f32>,
 }
 
 /// Manages an optional background V4L2 capture / enrollment worker.
@@ -213,34 +209,16 @@ impl CameraPreviewController {
             let mut detector =
                 YuNetDetector::from_file(models_dir.join("yunet.onnx"), YuNetConfig::default())
                     .ok();
-            let mut eye_state = MrlEyeStateClassifier::from_file(
-                models_dir.join("eye_state.onnx"),
-                EyeStateConfig::default(),
-            )
-            .ok();
-            let mut liveness = MiniFasNetEnsemble::from_files(
-                models_dir.join("minifasnet_v2.onnx"),
-                models_dir.join("minifasnet_v1se.onnx"),
-                InferenceConfig::default(),
-            )
-            .ok();
-
-            let mut frame_idx: u64 = 0;
-            let mut cached_liveness: Option<f32> = None;
 
             while running.load(Ordering::Relaxed) {
                 match camera.capture_frame() {
                     Ok(frame) => {
-                        frame_idx = frame_idx.wrapping_add(1);
-                        let luminance = frame.mean_luminance();
                         let width = frame.width();
                         let height = frame.height();
 
                         let mut bbox = None;
                         let mut left_eye_center = None;
                         let mut right_eye_center = None;
-                        let mut eye_open_left = None;
-                        let mut eye_open_right = None;
 
                         if let Some(ref mut det) = detector
                             && let Ok(faces) = det.detect(&frame)
@@ -249,22 +227,6 @@ impl CameraPreviewController {
                             bbox = Some(face.bbox);
                             left_eye_center = Some(face.landmarks.left_eye);
                             right_eye_center = Some(face.landmarks.right_eye);
-
-                            if let Some(ref mut clf) = eye_state
-                                && let Ok(aligned) = frame.align_face_112(face)
-                                && let Ok(probs) = clf.classify_aligned(&aligned)
-                            {
-                                eye_open_left = Some(probs.left());
-                                eye_open_right = Some(probs.right());
-                            }
-                            if frame_idx % 3 == 1
-                                && let Some(ref mut fas) = liveness
-                                && let Ok(score) = fas.assess(&frame, &face.bbox)
-                            {
-                                cached_liveness = Some(score.real_probability());
-                            }
-                        } else {
-                            cached_liveness = None;
                         }
 
                         let color_img = egui::ColorImage::from_rgb(
@@ -277,13 +239,9 @@ impl CameraPreviewController {
                                 image: color_img,
                                 width,
                                 height,
-                                luminance,
                                 bbox,
                                 left_eye_center,
                                 right_eye_center,
-                                eye_open_left,
-                                eye_open_right,
-                                liveness_real: cached_liveness,
                             });
                         }
                         ctx.request_repaint();
@@ -423,15 +381,10 @@ impl CameraPreviewController {
                     }
                 };
 
-                let luminance = frame.mean_luminance();
                 let width = frame.width();
                 let height = frame.height();
                 let color_img =
                     egui::ColorImage::from_rgb([width as usize, height as usize], frame.as_rgb());
-
-                let mut eye_open_left = None;
-                let mut eye_open_right = None;
-                let mut liveness_real = None;
 
                 match session.process_frame(&frame, Instant::now()) {
                     Ok(step) => {
@@ -464,7 +417,6 @@ impl CameraPreviewController {
                                         "Center your face inside the viewfinder.".to_string();
                                 }
                                 EnrollmentStep::SpoofRejected { liveness } => {
-                                    liveness_real = Some(liveness.real_probability());
                                     hud.stage_label = "Stage 1/3 · Passive Liveness".to_string();
                                     hud.guidance = format!(
                                         "Hold still in even light (liveness {:.2} < 0.90; avoid heavy lens glare).",
@@ -474,16 +426,13 @@ impl CameraPreviewController {
                                 EnrollmentStep::FramingProgress {
                                     stable_frames,
                                     required,
-                                    liveness,
+                                    ..
                                 } => {
-                                    liveness_real = liveness.map(|s| s.real_probability());
                                     hud.stage_label = "Stage 1/3 · Framing & Liveness".to_string();
                                     hud.guidance =
                                         format!("Hold steady... ({stable_frames}/{required})");
                                 }
-                                EnrollmentStep::BlinkProgress { blink } => {
-                                    eye_open_left = Some(blink.prob_open_left);
-                                    eye_open_right = Some(blink.prob_open_right);
+                                EnrollmentStep::BlinkProgress { .. } => {
                                     hud.stage_label = "Stage 2/3 · Blink Challenge".to_string();
                                     hud.guidance =
                                         "Blink once naturally to verify liveness...".to_string();
@@ -562,13 +511,9 @@ impl CameraPreviewController {
                         image: color_img,
                         width,
                         height,
-                        luminance,
                         bbox: None,
                         left_eye_center: None,
                         right_eye_center: None,
-                        eye_open_left,
-                        eye_open_right,
-                        liveness_real,
                     });
                 }
                 ctx.request_repaint();

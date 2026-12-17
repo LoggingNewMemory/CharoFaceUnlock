@@ -19,14 +19,12 @@
 //! and backed by live daemon IPC, V4L2 camera capture, and Linux-PAM sync.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui,
-    Vec2,
+    self, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
 use faceunlock_core::{Appearance, AuthPolicy, PoseTarget};
 
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
 use crate::camera_preview::CameraMode;
-use crate::system::policy_label;
 use crate::theme::{
     Palette, PillTone, card_frame, font_regular, font_semibold, mono_chip, primary_button,
     radio_mode_card, secondary_button, small_primary_button, soft_divider, split_row, status_pill,
@@ -199,8 +197,8 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
         }
     } else {
         let guide_rect = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.center().y - 12.0),
-            Vec2::new(rect.width() * 0.72, rect.height() * 0.66),
+            rect.center(),
+            Vec2::new(rect.width() * 0.72, rect.height() * 0.68),
         );
         draw_corner_brackets(&painter, guide_rect, 18.0, Palette::GOLD_HIGHLIGHT);
 
@@ -227,39 +225,6 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 110)),
         );
     }
-
-    let (luma_text, eye_text, fas_text, fas_emerald) = if let Some(ref sample) = app.latest_preview
-    {
-        let eyes = match (sample.eye_open_left, sample.eye_open_right) {
-            (Some(l), Some(r)) => format!("Eyes L:{:.0}% R:{:.0}%", l * 100.0, r * 100.0),
-            _ => "Eyes: --".to_string(),
-        };
-        let (fas_label, fas_ok) = match sample.liveness_real {
-            Some(real) => (format!("Real: {real:.2}"), real >= 0.90),
-            None if sample.bbox.is_some() => ("Face Tracked".to_string(), true),
-            None => ("Searching...".to_string(), false),
-        };
-        (
-            format!("Luma: {:.0}", sample.luminance),
-            eyes,
-            fas_label,
-            fas_ok,
-        )
-    } else {
-        (
-            "Luma: Standby".to_string(),
-            "Eyes: On-demand".to_string(),
-            format!("{} Ready", policy_label(app.selected_policy)),
-            app.snapshot.daemon_online,
-        )
-    };
-
-    let hud_y = rect.bottom() - 26.0;
-    let mut cursor_x = rect.left() + 14.0;
-    cursor_x = draw_hud_pill(&painter, cursor_x, hud_y, "YuNet 640x640", false);
-    cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &luma_text, false);
-    cursor_x = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &eye_text, false);
-    let _ = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &fas_text, fas_emerald);
 }
 
 fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
@@ -1024,58 +989,4 @@ fn draw_dashed_ellipse(painter: &egui::Painter, center: Pos2, rx: f32, ry: f32, 
         let p1 = Pos2::new(center.x + rx * a1.cos(), center.y + ry * a1.sin());
         painter.line_segment([p0, p1], stroke);
     }
-}
-
-fn draw_hud_pill(
-    painter: &egui::Painter,
-    left_x: f32,
-    center_y: f32,
-    text: &str,
-    emerald: bool,
-) -> f32 {
-    let font = font_regular(11.0);
-    let galley = painter.layout_no_wrap(
-        text.to_string(),
-        font,
-        if emerald {
-            Palette::EMERALD_TEXT
-        } else {
-            Palette::VIEWPORT_HUD_TEXT
-        },
-    );
-    let pad_x = 9.0;
-    let height = 22.0;
-    let width = galley.size().x + pad_x * 2.0;
-    let rect = Rect::from_min_size(
-        Pos2::new(left_x, center_y - height * 0.5),
-        Vec2::new(width, height),
-    );
-
-    let fill = if emerald {
-        Palette::EMERALD_TINT
-    } else {
-        Palette::VIEWPORT_HUD
-    };
-    painter.rect_filled(rect, CornerRadius::same(11), fill);
-    if !emerald {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(11),
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 182, 72, 60)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font_regular(11.0),
-        if emerald {
-            Palette::EMERALD_TEXT
-        } else {
-            Palette::VIEWPORT_HUD_TEXT
-        },
-    );
-
-    rect.right()
 }
