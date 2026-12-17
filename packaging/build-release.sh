@@ -33,7 +33,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/dist"
 ARCH="$(uname -m)"
-VERSION=""
+VERSION="1.0"
 BUNDLE_MODE="clean"
 SKIP_BUILD=false
 
