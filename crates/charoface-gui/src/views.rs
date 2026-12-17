@@ -143,15 +143,6 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
                     .color(Palette::ERROR_TEXT),
             );
         }
-
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new(
-                "Webcam opens strictly on demand during preview, enrollment, or PAM authentication.",
-            )
-            .font(font_regular(11.5))
-            .color(Palette::TEXT_SECONDARY),
-        );
     });
 }
 
@@ -795,28 +786,30 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
     let mut new_device = None;
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        split_row(
-            ui,
+        let row_w = ui.available_width();
+        ui.allocate_ui_with_layout(
+            Vec2::new(row_w, 28.0),
+            egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.label(
                     RichText::new("V4L2 Camera Device")
                         .font(font_semibold(14.5))
                         .color(Palette::TEXT_PRIMARY),
                 );
-            },
-            |ui| {
-                let current_label = app.camera.device_display();
-                egui::ComboBox::from_id_salt("v4l_device_selector")
-                    .selected_text(RichText::new(current_label).font(font_regular(12.5)))
-                    .show_ui(ui, |ui| {
-                        for dev in &app.available_cameras {
-                            let label = dev.display().to_string();
-                            let selected = app.camera.device() == dev;
-                            if ui.selectable_label(selected, label).clicked() && !selected {
-                                new_device = Some(dev.clone());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let current_label = app.camera.device_display();
+                    egui::ComboBox::from_id_salt("v4l_device_selector")
+                        .selected_text(RichText::new(current_label).font(font_regular(12.5)))
+                        .show_ui(ui, |ui| {
+                            for dev in &app.available_cameras {
+                                let label = dev.display().to_string();
+                                let selected = app.camera.device() == dev;
+                                if ui.selectable_label(selected, label).clicked() && !selected {
+                                    new_device = Some(dev.clone());
+                                }
                             }
-                        }
-                    });
+                        });
+                });
             },
         );
     });
