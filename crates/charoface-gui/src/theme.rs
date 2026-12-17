@@ -263,7 +263,7 @@ pub fn status_pill(ui: &mut Ui, label: &str, tone: PillTone, with_dot: bool) {
         });
 }
 
-/// Renders a compact monospace chip (used for model names, timeouts, and metadata).
+/// Renders a compact monospace chip (used for counts and metadata).
 pub fn mono_chip(ui: &mut Ui, label: &str, dot_color: Option<Color32>) {
     Frame::new()
         .fill(Palette::SURFACE_LOW)
@@ -298,6 +298,7 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     .corner_radius(CornerRadius::same(10))
     .min_size(Vec2::new(0.0, 36.0));
     ui.add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Renders a warm white outlined secondary action button.
@@ -312,9 +313,10 @@ pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
     .corner_radius(CornerRadius::same(10))
     .min_size(Vec2::new(0.0, 36.0));
     ui.add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Renders a compact espresso button (e.g., Recalibrate Glasses).
+/// Renders a compact espresso button (e.g., Enroll / Restart Daemon).
 pub fn small_primary_button(ui: &mut Ui, label: &str) -> Response {
     let button = egui::Button::new(
         RichText::new(label)
@@ -326,6 +328,7 @@ pub fn small_primary_button(ui: &mut Ui, label: &str) -> Response {
     .corner_radius(CornerRadius::same(9))
     .min_size(Vec2::new(0.0, 30.0));
     ui.add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Renders a custom smooth emerald/parchment pill toggle switch.
@@ -358,7 +361,7 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
-/// Renders a fully clickable selectable radio card matching the Anti-Spoofing Liveness Mode section.
+/// Renders a fully clickable selectable radio card matching the Liveness Mode section.
 pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Response {
     let id = ui.scope_id().with(("radio_mode_card", title));
     let hovered_prev = ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
@@ -387,7 +390,6 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                // Custom crisp radio circle
                 let (radio_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 let center = radio_rect.center();
                 if selected {
@@ -431,7 +433,7 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
     response
 }
 
-/// Renders a left-rail navigation button with espresso active pill and subtle custom dot/bar indicator.
+/// Renders a left-rail navigation button with espresso active pill and subtle custom dot indicator.
 pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
     let desired = Vec2::new(ui.available_width(), 38.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
@@ -455,7 +457,6 @@ pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
             ui.painter().rect_filled(rect, CornerRadius::same(19), fill);
         }
 
-        // Small geometric indicator mark on the left
         let dot_center = Pos2::new(rect.left() + 18.0, rect.center().y);
         if active {
             ui.painter()
@@ -496,6 +497,108 @@ pub fn split_row(ui: &mut Ui, add_left: impl FnOnce(&mut Ui), add_right: impl Fn
         add_left(ui);
         ui.with_layout(egui::Layout::right_to_left(Align::Center), add_right);
     });
+}
+
+/// State passed into [`draw_radial_enrollment_ring`].
+pub struct RadialRingState<'a> {
+    pub pose_counts: &'a [usize; 5],
+    pub frames_per_pose: usize,
+    pub active_pose: Option<faceunlock_core::PoseTarget>,
+    pub blink_stage: bool,
+    pub time_secs: f64,
+}
+
+/// Draws a **60-tick circular radial progress ring** around the mirrored circular enrollment
+/// camera aperture, styled in the warm Stitch palette (emerald captured, honey gold active).
+pub fn draw_radial_enrollment_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    aperture_radius: f32,
+    state: &RadialRingState<'_>,
+) {
+    use faceunlock_core::PoseTarget;
+
+    let inner_r = aperture_radius + 10.0;
+    let base_len = 11.0;
+    let active_len = 17.0;
+    let req = state.frames_per_pose.max(1);
+
+    let ring_col = if state.blink_stage {
+        Palette::GOLD_HIGHLIGHT
+    } else {
+        Palette::OUTLINE_VARIANT
+    };
+    painter.circle_stroke(center, aperture_radius + 2.0, Stroke::new(1.6, ring_col));
+
+    for i in 0..60 {
+        let angle_deg = (i as f32) * 6.0 - 90.0;
+        let angle_rad = angle_deg.to_radians();
+
+        let norm_deg = ((angle_deg + 180.0).rem_euclid(360.0)) - 180.0;
+        let (pose_idx, slot_in_zone) = if (-126.0..-54.0).contains(&norm_deg) {
+            (1usize, ((norm_deg + 126.0) / 6.0) as usize) // Up
+        } else if (-36.0..36.0).contains(&norm_deg) {
+            (4usize, ((norm_deg + 36.0) / 6.0) as usize) // Right
+        } else if (54.0..126.0).contains(&norm_deg) {
+            (2usize, ((norm_deg - 54.0) / 6.0) as usize) // Down
+        } else if !(-144.0..144.0).contains(&norm_deg) {
+            let shifted = if norm_deg >= 144.0 {
+                norm_deg - 144.0
+            } else {
+                norm_deg + 216.0
+            };
+            (3usize, (shifted / 6.0) as usize) // Left
+        } else {
+            (0usize, i % 12) // Center
+        };
+
+        let captured = state.pose_counts[pose_idx].min(req);
+        let filled_ticks = (captured * 12) / req;
+        let is_captured = slot_in_zone < filled_ticks;
+        let is_active_zone = state.active_pose == Some(PoseTarget::ALL[pose_idx]);
+
+        let (len, width, color) = if state.blink_stage {
+            let wave = ((angle_rad - (state.time_secs as f32 * 3.2)).cos() * 0.5 + 0.5).powf(2.0);
+            let l = base_len + wave * 5.0;
+            let c = if wave > 0.55 {
+                Palette::GOLD_HIGHLIGHT
+            } else {
+                Palette::OUTLINE_VARIANT
+            };
+            (l, 2.6, c)
+        } else if is_captured {
+            (active_len, 3.0, Palette::EMERALD_DOT)
+        } else if is_active_zone {
+            let pulse = ((state.time_secs as f32 * 4.5).sin() * 0.5 + 0.5) * 3.5;
+            (base_len + 2.0 + pulse, 2.8, Palette::GOLD_HIGHLIGHT)
+        } else {
+            (base_len, 2.4, Palette::OUTLINE_VARIANT)
+        };
+
+        let dir = Vec2::new(angle_rad.cos(), angle_rad.sin());
+        let p0 = center + dir * inner_r;
+        let p1 = center + dir * (inner_r + len);
+        painter.line_segment([p0, p1], Stroke::new(width, color));
+    }
+
+    if let Some(target) = state.active_pose {
+        let cue = match target {
+            PoseTarget::Center => None,
+            PoseTarget::Up => Some((Pos2::new(center.x, center.y - inner_r - 28.0), "Look Up")),
+            PoseTarget::Down => Some((Pos2::new(center.x, center.y + inner_r + 28.0), "Look Down")),
+            PoseTarget::Left => Some((Pos2::new(center.x - inner_r - 44.0, center.y), "Left")),
+            PoseTarget::Right => Some((Pos2::new(center.x + inner_r + 46.0, center.y), "Right")),
+        };
+        if let Some((pos, text)) = cue {
+            painter.text(
+                pos,
+                egui::Align2::CENTER_CENTER,
+                text,
+                font_semibold(12.0),
+                Palette::PRIMARY_DARK,
+            );
+        }
+    }
 }
 
 #[cfg(test)]

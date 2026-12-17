@@ -438,7 +438,6 @@ impl CharoGuiApp {
                     .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ui, |ui| {
-                // Brand header (matches Stitch "Dashboard" clean rail with Designs/Icon.png)
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if let Some(ref icon_tex) = self.brand_icon {
@@ -459,7 +458,6 @@ impl CharoGuiApp {
 
                 ui.add_space(22.0);
 
-                // Navigation items
                 let items = [
                     (NavPage::Overview, "Overview"),
                     (NavPage::FaceProfiles, "Face Profiles"),

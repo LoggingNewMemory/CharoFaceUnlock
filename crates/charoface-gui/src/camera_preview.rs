@@ -44,7 +44,7 @@ pub enum CameraMode {
     Enroll(Appearance),
 }
 
-/// Live enrollment state rendered inside the Face Profiles wizard.
+/// Live enrollment state rendered inside the OPlus Circular Enrollment Studio.
 #[derive(Debug, Clone)]
 pub struct EnrollmentHud {
     pub appearance: Appearance,
@@ -53,6 +53,7 @@ pub struct EnrollmentHud {
     pub active_pose: Option<PoseTarget>,
     pub pose_counts: [usize; 5],
     pub frames_per_pose: usize,
+    pub blink_stage: bool,
     pub yaw_deg: Option<f32>,
     pub pitch_deg: Option<f32>,
     pub completed: Option<Vec<EnrolledEmbedding>>,
@@ -63,10 +64,11 @@ impl EnrollmentHud {
         Self {
             appearance,
             stage_label: "Stage 1/3 · Center & Liveness".to_string(),
-            guidance: "Center your face in the camera frame in even lighting...".to_string(),
+            guidance: "Keep your face centered inside the circle...".to_string(),
             active_pose: None,
             pose_counts: [0; 5],
             frames_per_pose,
+            blink_stage: false,
             yaw_deg: None,
             pitch_deg: None,
             completed: None,
@@ -396,8 +398,7 @@ impl CameraPreviewController {
 
                 let width = frame.width();
                 let height = frame.height();
-                let color_img =
-                    egui::ColorImage::from_rgb([width as usize, height as usize], frame.as_rgb());
+                let color_img = mirrored_circular_aperture(frame.as_rgb(), width, height, 280);
 
                 match session.process_frame(&frame, Instant::now()) {
                     Ok(step) => {
@@ -446,14 +447,16 @@ impl CameraPreviewController {
                                         format!("Hold steady... ({stable_frames}/{required})");
                                 }
                                 EnrollmentStep::BlinkProgress { .. } => {
+                                    hud.blink_stage = true;
                                     hud.stage_label = "Stage 2/3 · Blink Challenge".to_string();
                                     hud.guidance =
-                                        "Blink once naturally to verify liveness...".to_string();
+                                        "Blink slowly once to verify liveness".to_string();
                                 }
                                 EnrollmentStep::BlinkVerified => {
+                                    hud.blink_stage = false;
                                     hud.stage_label = "Stage 3/3 · 5-Angle Capture".to_string();
                                     hud.guidance =
-                                        "Blink verified! Follow the 5 head-angle prompts..."
+                                        "Blink verified! Follow the 5 natural gaze prompts..."
                                             .to_string();
                                 }
                                 EnrollmentStep::PoseGuide {
@@ -569,6 +572,47 @@ fn set_err(
     }
     running.store(false, Ordering::SeqCst);
     ctx.request_repaint();
+}
+
+/// Builds a horizontally mirrored, anti-aliased circular RGBA portrait (`diameter x diameter`)
+/// from a centered square crop of an RGB webcam frame for the OPlus Enrollment Studio aperture.
+fn mirrored_circular_aperture(
+    rgb: &[u8],
+    src_w: u32,
+    src_h: u32,
+    diameter: usize,
+) -> egui::ColorImage {
+    let side = src_w.min(src_h) as f32;
+    let x0 = (src_w as f32 - side) * 0.5;
+    let y0 = (src_h as f32 - side) * 0.5;
+    let scale = side / diameter as f32;
+    let half = diameter as f32 * 0.5;
+    let radius = half - 1.0;
+
+    let mut rgba = vec![0u8; diameter * diameter * 4];
+    for dy in 0..diameter {
+        let fy = (dy as f32 + 0.5) - half;
+        let sy = (y0 + (dy as f32 + 0.5) * scale).clamp(0.0, (src_h - 1) as f32) as usize;
+        for dx in 0..diameter {
+            let fx = (dx as f32 + 0.5) - half;
+            let dist = fx.hypot(fy);
+            let alpha = ((radius - dist) / 1.5).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            // Mirror horizontally so left/right head turns feel like a natural mirror.
+            let mirrored_x = (diameter - 1 - dx) as f32 + 0.5;
+            let sx = (x0 + mirrored_x * scale).clamp(0.0, (src_w - 1) as f32) as usize;
+            let src_idx = (sy * src_w as usize + sx) * 3;
+            let dst_idx = (dy * diameter + dx) * 4;
+            rgba[dst_idx] = rgb[src_idx];
+            rgba[dst_idx + 1] = rgb[src_idx + 1];
+            rgba[dst_idx + 2] = rgb[src_idx + 2];
+            rgba[dst_idx + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+
+    egui::ColorImage::from_rgba_unmultiplied([diameter, diameter], &rgba)
 }
 
 /// Scans `/dev/video*` for existing V4L2 video nodes sorted by index.
