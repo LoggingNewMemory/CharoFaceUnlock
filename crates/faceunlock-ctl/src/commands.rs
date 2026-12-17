@@ -116,7 +116,7 @@ fn capture_enrollment(
         MobileFaceNetConfig::default(),
     )?;
     let glasses_path = paths.models_dir.join("face_attrib_net.onnx");
-    let glasses = if mode == EnrollmentMode::AutoDetect && glasses_path.exists() {
+    let glasses = if glasses_path.exists() {
         Some(FaceAttribNetGlassesDetector::from_file(
             glasses_path,
             FaceAttribConfig::default(),
@@ -182,6 +182,18 @@ fn capture_enrollment(
                 print_status(&format!(
                     "Liveness check failed (real={:.2} < 0.90) — hold face steady in good light",
                     liveness.real_probability()
+                ));
+            }
+            EnrollmentStep::MaskDetected { probability } => {
+                print_status(&format!(
+                    "Face mask detected ({:.0}%) — please remove your mask to enroll",
+                    probability * 100.0
+                ));
+            }
+            EnrollmentStep::SunglassesDetected { probability } => {
+                print_status(&format!(
+                    "Sunglasses detected ({:.0}%) — please remove sunglasses (clear glasses are OK)",
+                    probability * 100.0
                 ));
             }
             EnrollmentStep::FramingProgress {

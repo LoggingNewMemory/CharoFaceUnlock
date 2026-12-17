@@ -23,7 +23,10 @@ use faceunlock_core::{
 use crate::blink::{EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier};
 use crate::error::VisionError;
 use crate::frame::Frame;
-use crate::glasses::{DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD};
+use crate::glasses::{
+    DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD,
+    DEFAULT_MASK_REJECT_THRESHOLD, DEFAULT_SUNGLASSES_REJECT_THRESHOLD,
+};
 use crate::traits::{
     EyeStateClassifier, FaceDetector, FaceEmbedder, FrameSource, GlassesDetector, LandmarkDetector,
     LivenessDetector, LivenessScore,
@@ -67,6 +70,10 @@ pub struct EnrollmentConfig {
     pub glasses_detect_threshold: f32,
     /// Glasses probability threshold at/below which glasses are confirmed removed (deep hysteresis).
     pub glasses_removed_threshold: f32,
+    /// Face mask probability threshold at/above which enrollment pauses to ask the user to remove it.
+    pub mask_reject_threshold: f32,
+    /// Sunglasses probability threshold at/above which enrollment pauses to ask the user to remove them.
+    pub sunglasses_reject_threshold: f32,
     /// Minimum grace pause after Pass 1 finishes before confirming glasses removal (default `1200ms`)
     /// so turning back from Pose 5 (`Right`) cannot prematurely trigger Pass 2.
     pub min_removal_delay: Duration,
@@ -93,6 +100,8 @@ impl Default for EnrollmentConfig {
             mode: EnrollmentMode::AutoDetect,
             glasses_detect_threshold: DEFAULT_GLASSES_DETECT_THRESHOLD,
             glasses_removed_threshold: DEFAULT_GLASSES_REMOVED_THRESHOLD,
+            mask_reject_threshold: DEFAULT_MASK_REJECT_THRESHOLD,
+            sunglasses_reject_threshold: DEFAULT_SUNGLASSES_REJECT_THRESHOLD,
             min_removal_delay: Duration::from_millis(1200),
             glasses_removal_frames: 6,
             same_person_min_similarity: 0.55,
@@ -140,6 +149,14 @@ pub enum EnrollmentStep {
     },
     SpoofRejected {
         liveness: LivenessScore,
+    },
+    /// Free guardrail from `FaceAttribNet`: user is wearing a face mask during enrollment.
+    MaskDetected {
+        probability: f32,
+    },
+    /// Free guardrail from `FaceAttribNet`: user is wearing sunglasses during enrollment.
+    SunglassesDetected {
+        probability: f32,
     },
     FramingProgress {
         stable_frames: usize,
@@ -423,11 +440,33 @@ where
             passive_score = Some(score);
         }
 
+        // Run FaceAttribNet once per framing frame for BOTH free guardrails (mask & sunglasses)
+        // and automatic clear-eyeglasses detection.
+        let attrib = if let Some(ref mut glasses) = self.glasses {
+            Some(glasses.assess(frame, &face.bbox)?)
+        } else {
+            None
+        };
+
+        if let Some(a) = attrib {
+            if a.is_wearing_mask(self.config.mask_reject_threshold) {
+                self.reset_transient_streaks();
+                return Ok(EnrollmentStep::MaskDetected {
+                    probability: a.mask_probability(),
+                });
+            }
+            if a.is_wearing_sunglasses(self.config.sunglasses_reject_threshold) {
+                self.reset_transient_streaks();
+                return Ok(EnrollmentStep::SunglassesDetected {
+                    probability: a.sunglasses_probability(),
+                });
+            }
+        }
+
         let glasses_prob = match self.config.mode {
             EnrollmentMode::AutoDetect => {
-                if let Some(ref mut glasses) = self.glasses {
-                    let assessment = glasses.assess(frame, &face.bbox)?;
-                    self.glasses_prob_sum += assessment.probability();
+                if let Some(a) = attrib {
+                    self.glasses_prob_sum += a.probability();
                     self.glasses_prob_count += 1;
                     self.glasses_prob_sum / self.glasses_prob_count as f32
                 } else {
@@ -629,7 +668,20 @@ where
         }
 
         let prob = if let Some(ref mut glasses) = self.glasses {
-            glasses.assess(frame, &face.bbox)?.probability()
+            let a = glasses.assess(frame, &face.bbox)?;
+            if a.is_wearing_mask(self.config.mask_reject_threshold) {
+                self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
+                return Ok(EnrollmentStep::MaskDetected {
+                    probability: a.mask_probability(),
+                });
+            }
+            if a.is_wearing_sunglasses(self.config.sunglasses_reject_threshold) {
+                self.stage = EnrollmentStage::AwaitGlassesRemoval { clear_frames: 0 };
+                return Ok(EnrollmentStep::SunglassesDetected {
+                    probability: a.sunglasses_probability(),
+                });
+            }
+            a.probability()
         } else {
             0.0
         };
@@ -1238,5 +1290,83 @@ mod tests {
             session.process_frame(&frame, t).unwrap(),
             EnrollmentStep::DifferentPersonDuringTransition { .. }
         ));
+    }
+
+    #[test]
+    fn mask_and_sunglasses_guardrails_pause_framing_until_removed() {
+        struct ScriptedAttribs {
+            items: Vec<(f32, f32, f32)>, // (eyeglasses, mask, sunglasses)
+            idx: usize,
+        }
+
+        impl GlassesDetector for ScriptedAttribs {
+            fn assess(
+                &mut self,
+                _frame: &Frame,
+                _bbox: &BoundingBox,
+            ) -> Result<GlassesAssessment, VisionError> {
+                let (e, m, s) = self.items[self.idx.min(self.items.len() - 1)];
+                self.idx += 1;
+                GlassesAssessment::from_attributes(e, m, s)
+            }
+        }
+
+        let frame = Frame::from_rgb(640, 480, vec![160u8; 640 * 480 * 3]).unwrap();
+        let cfg = EnrollmentConfig {
+            framing_stable_frames: 1,
+            mode: EnrollmentMode::Single(Appearance::Standard),
+            ..EnrollmentConfig::default()
+        };
+
+        let mut session = EnrollmentSession::new(
+            StubDetector(vec![centered_face()]),
+            Some(StubLiveness(
+                LivenessScore::from_probabilities(0.01, 0.98, 0.01).unwrap(),
+            )),
+            ScriptedMesh {
+                frames: five_pose_script(1),
+                idx: 0,
+            },
+            ScriptedEyeState {
+                probs: vec![(0.95, 0.94)],
+                idx: 0,
+            },
+            ScriptedEmbedder::constant([1.0, 2.0, 3.0]),
+            Some(ScriptedAttribs {
+                items: vec![
+                    (0.05, 0.91, 0.02), // Wearing face mask -> blocked
+                    (0.10, 0.03, 0.88), // Wearing sunglasses -> blocked
+                    (0.04, 0.02, 0.01), // Clear bare face -> passes framing!
+                ],
+                idx: 0,
+            }),
+            cfg,
+        );
+
+        let t0 = Instant::now();
+        assert!(matches!(
+            session.process_frame(&frame, t0).unwrap(),
+            EnrollmentStep::MaskDetected { probability } if probability > 0.85
+        ));
+        assert_eq!(session.stage(), EnrollmentStage::FramingAndLiveness);
+
+        assert!(matches!(
+            session
+                .process_frame(&frame, t0 + Duration::from_millis(33))
+                .unwrap(),
+            EnrollmentStep::SunglassesDetected { probability } if probability > 0.85
+        ));
+        assert_eq!(session.stage(), EnrollmentStage::FramingAndLiveness);
+
+        assert!(matches!(
+            session
+                .process_frame(&frame, t0 + Duration::from_millis(66))
+                .unwrap(),
+            EnrollmentStep::FramingProgress {
+                stable_frames: 1,
+                ..
+            }
+        ));
+        assert_eq!(session.stage(), EnrollmentStage::BlinkVerification);
     }
 }

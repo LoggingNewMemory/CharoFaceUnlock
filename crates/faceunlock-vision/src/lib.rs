@@ -50,7 +50,8 @@ pub use facemesh::{
 };
 pub use frame::Frame;
 pub use glasses::{
-    DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD, FACE_ATTRIB_INPUT_SIZE,
+    DEFAULT_GLASSES_DETECT_THRESHOLD, DEFAULT_GLASSES_REMOVED_THRESHOLD,
+    DEFAULT_MASK_REJECT_THRESHOLD, DEFAULT_SUNGLASSES_REJECT_THRESHOLD, FACE_ATTRIB_INPUT_SIZE,
     FaceAttribConfig, FaceAttribNetGlassesDetector, preprocess_face_attrib_rgb,
 };
 pub use liveness::{

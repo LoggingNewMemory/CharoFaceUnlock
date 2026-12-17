@@ -212,43 +212,51 @@ pub trait EyeStateClassifier {
     ) -> Result<EyeOpenProbabilities, VisionError>;
 }
 
-/// Validated eyeglasses/sunglasses presence assessment in `[0.0, 1.0]`.
+/// Validated facial attribute assessment (`eyeglasses`, `mask`, `sunglasses`) in `[0.0, 1.0]`.
 ///
-/// Invariant: `probability`, `eyeglasses`, and `sunglasses` are finite values in `[0.0, 1.0]`.
+/// Invariant: all probabilities are finite values in `[0.0, 1.0]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlassesAssessment {
-    probability: f32,
     eyeglasses: f32,
+    mask: f32,
     sunglasses: f32,
 }
 
 impl GlassesAssessment {
-    /// Constructs a validated [`GlassesAssessment`] from independent `eyeglasses` and `sunglasses`
-    /// binary head probabilities (overall probability = `eyeglasses.max(sunglasses)`).
-    pub fn from_attributes(eyeglasses: f32, sunglasses: f32) -> Result<Self, VisionError> {
-        for (name, val) in [("eyeglasses", eyeglasses), ("sunglasses", sunglasses)] {
+    /// Constructs a validated [`GlassesAssessment`] from independent `eyeglasses`, `mask`,
+    /// and `sunglasses` binary head probabilities.
+    pub fn from_attributes(
+        eyeglasses: f32,
+        mask: f32,
+        sunglasses: f32,
+    ) -> Result<Self, VisionError> {
+        for (name, val) in [
+            ("eyeglasses", eyeglasses),
+            ("mask", mask),
+            ("sunglasses", sunglasses),
+        ] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 return Err(VisionError::ModelIo(format!(
-                    "invalid glasses assessment value for {name}: {val}"
+                    "invalid face attribute probability for {name}: {val}"
                 )));
             }
         }
         Ok(Self {
-            probability: eyeglasses.max(sunglasses),
             eyeglasses,
+            mask,
             sunglasses,
         })
     }
 
-    /// Convenience constructor for tests or single-head classifiers producing one probability.
+    /// Convenience constructor for tests or single-head classifiers producing only `eyeglasses`.
     pub fn from_probability(probability: f32) -> Result<Self, VisionError> {
-        Self::from_attributes(probability, 0.0)
+        Self::from_attributes(probability, 0.0, 0.0)
     }
 
-    /// Overall eyewear presence probability `max(eyeglasses, sunglasses)` in `[0.0, 1.0]`.
+    /// Clear/prescription eyeglasses presence probability in `[0.0, 1.0]`.
     #[inline]
     pub fn probability(&self) -> f32 {
-        self.probability
+        self.eyeglasses
     }
 
     /// Clear/prescription eyeglasses head probability in `[0.0, 1.0]`.
@@ -257,16 +265,34 @@ impl GlassesAssessment {
         self.eyeglasses
     }
 
+    /// Face mask head probability in `[0.0, 1.0]`.
+    #[inline]
+    pub fn mask_probability(&self) -> f32 {
+        self.mask
+    }
+
     /// Sunglasses head probability in `[0.0, 1.0]`.
     #[inline]
     pub fn sunglasses_probability(&self) -> f32 {
         self.sunglasses
     }
 
-    /// Returns `true` when `probability >= threshold`.
+    /// Returns `true` when clear eyeglasses probability `>= threshold`.
     #[inline]
     pub fn is_wearing_glasses(&self, threshold: f32) -> bool {
-        self.probability >= threshold
+        self.eyeglasses >= threshold
+    }
+
+    /// Returns `true` when face mask probability `>= threshold`.
+    #[inline]
+    pub fn is_wearing_mask(&self, threshold: f32) -> bool {
+        self.mask >= threshold
+    }
+
+    /// Returns `true` when sunglasses probability `>= threshold`.
+    #[inline]
+    pub fn is_wearing_sunglasses(&self, threshold: f32) -> bool {
+        self.sunglasses >= threshold
     }
 }
 

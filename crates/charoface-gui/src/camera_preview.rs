@@ -391,7 +391,7 @@ impl CameraPreviewController {
                 InferenceConfig::default(),
             )
             .ok();
-            let glasses = if mode == EnrollmentMode::AutoDetect {
+            let glasses = {
                 let primary = models_dir.join("face_attrib_net.onnx");
                 let path = if primary.exists() {
                     primary
@@ -399,8 +399,6 @@ impl CameraPreviewController {
                     PathBuf::from("models/face_attrib_net.onnx")
                 };
                 FaceAttribNetGlassesDetector::from_file(path, FaceAttribConfig::default()).ok()
-            } else {
-                None
             };
 
             let cfg = CameraConfig::default()
@@ -504,6 +502,18 @@ impl CameraPreviewController {
                                         "Hold still in even light (liveness {:.2} < 0.90; avoid heavy lens glare).",
                                         liveness.real_probability()
                                     );
+                                }
+                                EnrollmentStep::MaskDetected { .. } => {
+                                    hud.stage_label = "Remove Face Mask".to_string();
+                                    hud.guidance =
+                                        "Face mask detected — please remove your mask before enrolling."
+                                            .to_string();
+                                }
+                                EnrollmentStep::SunglassesDetected { .. } => {
+                                    hud.stage_label = "Remove Sunglasses".to_string();
+                                    hud.guidance =
+                                        "Sunglasses detected — please remove sunglasses (clear glasses are supported)."
+                                            .to_string();
                                 }
                                 EnrollmentStep::FramingProgress {
                                     stable_frames,

@@ -44,6 +44,12 @@ pub const DEFAULT_GLASSES_DETECT_THRESHOLD: f32 = 0.50;
 /// Default probability threshold at/below which glasses are confirmed removed (deep hysteresis).
 pub const DEFAULT_GLASSES_REMOVED_THRESHOLD: f32 = 0.25;
 
+/// Default probability threshold at/above which a face mask blocks enrollment with a guardrail prompt.
+pub const DEFAULT_MASK_REJECT_THRESHOLD: f32 = 0.50;
+
+/// Default probability threshold at/above which sunglasses block enrollment with a guardrail prompt.
+pub const DEFAULT_SUNGLASSES_REJECT_THRESHOLD: f32 = 0.50;
+
 /// Configuration for [`FaceAttribNetGlassesDetector`].
 #[derive(Debug, Clone)]
 pub struct FaceAttribConfig {
@@ -169,8 +175,9 @@ impl GlassesDetector for FaceAttribNetGlassesDetector {
 
         // Output order: [left_eye_open, right_eye_open, eyeglasses, mask, sunglasses].
         let eyeglasses = sanitize_prob(values[2]);
+        let mask = sanitize_prob(values[3]);
         let sunglasses = sanitize_prob(values[4]);
-        GlassesAssessment::from_attributes(eyeglasses, sunglasses)
+        GlassesAssessment::from_attributes(eyeglasses, mask, sunglasses)
     }
 }
 
@@ -342,6 +349,7 @@ mod tests {
         let assessment = det.assess(&frame, &bbox).expect("inference should succeed");
         assert!((0.0..=1.0).contains(&assessment.probability()));
         assert!((0.0..=1.0).contains(&assessment.eyeglasses_probability()));
+        assert!((0.0..=1.0).contains(&assessment.mask_probability()));
         assert!((0.0..=1.0).contains(&assessment.sunglasses_probability()));
     }
 }
