@@ -45,11 +45,143 @@ pub fn render_active_page(app: &mut CharoGuiApp, ui: &mut Ui) {
 }
 
 fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
+    ui.label(
+        RichText::new("Overview")
+            .font(font_semibold(22.0))
+            .color(Palette::TEXT_PRIMARY),
+    );
+    ui.add_space(10.0);
+
     if render_banner_if_any(app, ui) {
-        ui.add_space(10.0);
+        ui.add_space(12.0);
     }
 
-    render_liveness_mode_card(app, ui);
+    let daemon_online = app.snapshot.daemon_online;
+    let profile_exists = app.snapshot.profile.profile_exists;
+    let any_service_enabled = app
+        .snapshot
+        .pam_services
+        .iter()
+        .any(|s| s.available && s.enabled);
+    let busy = app.busy_action;
+
+    let (dot_color, hero_title, cta_label) = if !daemon_online {
+        (
+            Palette::ERROR_TEXT,
+            "Background Service Offline",
+            if busy {
+                "Restarting..."
+            } else {
+                "Restart Service"
+            },
+        )
+    } else if !profile_exists {
+        (
+            Palette::GOLD_HIGHLIGHT,
+            "Face Unlock Not Set Up",
+            "Set Up Face",
+        )
+    } else if !any_service_enabled {
+        (
+            Palette::GOLD_HIGHLIGHT,
+            "Face Unlock Paused",
+            "Enable Services",
+        )
+    } else {
+        (
+            Palette::EMERALD_DOT,
+            "Face Unlock is Ready",
+            if busy {
+                "Scanning..."
+            } else {
+                "Test Face Unlock"
+            },
+        )
+    };
+
+    let mut hero_clicked = false;
+    card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        split_row_centered(
+            ui,
+            38.0,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 4.5, dot_color);
+                    ui.label(
+                        RichText::new(hero_title)
+                            .font(font_semibold(16.0))
+                            .color(Palette::TEXT_PRIMARY),
+                    );
+                });
+            },
+            |ui| {
+                if ui
+                    .add_enabled_ui(!busy, |ui| primary_button(ui, cta_label))
+                    .inner
+                    .clicked()
+                {
+                    hero_clicked = true;
+                }
+            },
+        );
+    });
+
+    if hero_clicked {
+        if !daemon_online {
+            app.queue_command(AppCommand::RestartDaemon);
+        } else if !profile_exists {
+            app.queue_command(AppCommand::StartEnrollment(EnrollmentMode::AutoDetect));
+        } else if !any_service_enabled {
+            app.active_page = NavPage::PamServices;
+        } else {
+            app.queue_command(AppCommand::TestLiveAuth);
+        }
+    }
+
+    ui.add_space(14.0);
+
+    let mut navigate_to: Option<NavPage> = None;
+    card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let rows = [
+            ("Face Profile", "Manage", NavPage::FaceProfiles),
+            ("Security Mode", "Change", NavPage::LivenessCamera),
+            ("Unlock Services", "Configure", NavPage::PamServices),
+            ("Background Service", "Details", NavPage::DaemonModels),
+        ];
+
+        for (idx, (title, action, target_page)) in rows.into_iter().enumerate() {
+            split_row_centered(
+                ui,
+                36.0,
+                |ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .font(font_semibold(13.5))
+                            .color(Palette::TEXT_PRIMARY),
+                    );
+                },
+                |ui| {
+                    if secondary_button(ui, action).clicked() {
+                        navigate_to = Some(target_page);
+                    }
+                },
+            );
+            if idx + 1 < 4 {
+                ui.add_space(4.0);
+                soft_divider(ui);
+                ui.add_space(4.0);
+            }
+        }
+    });
+
+    if let Some(page) = navigate_to {
+        app.active_page = page;
+    }
 }
 
 fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) -> bool {

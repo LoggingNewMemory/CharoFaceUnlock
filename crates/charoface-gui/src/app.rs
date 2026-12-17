@@ -255,7 +255,8 @@ impl CharoGuiApp {
                             "Look at the camera and blink once..."
                         }
                     };
-                    self.set_status_banner(NavPage::LivenessCamera, PillTone::Gold, prompt, false);
+                    self.pending_banner_page = self.active_page;
+                    self.set_status_banner(self.active_page, PillTone::Gold, prompt, false);
                     let backend = Arc::clone(&self.backend);
                     let tx = self.tx.clone();
                     let user = self.snapshot.profile.username.clone();
@@ -415,9 +416,9 @@ impl CharoGuiApp {
                 AppCommand::RestartDaemon => {
                     self.stop_camera_and_clear();
                     self.busy_action = true;
-                    self.pending_banner_page = NavPage::DaemonModels;
+                    self.pending_banner_page = self.active_page;
                     self.set_status_banner(
-                        NavPage::DaemonModels,
+                        self.active_page,
                         PillTone::Gold,
                         "Restarting background service...",
                         false,
@@ -461,22 +462,18 @@ impl CharoGuiApp {
                 }
                 ActionResult::LiveAuth(outcome) => {
                     self.busy_action = false;
+                    let page = self.pending_banner_page;
                     match outcome {
                         LiveAuthOutcome::Authenticated { elapsed_ms } => {
                             self.set_status_banner(
-                                NavPage::LivenessCamera,
+                                page,
                                 PillTone::Emerald,
                                 format!("Face recognized in {elapsed_ms} ms."),
                                 true,
                             );
                         }
                         LiveAuthOutcome::Failed { message } => {
-                            self.set_status_banner(
-                                NavPage::LivenessCamera,
-                                PillTone::Error,
-                                message,
-                                true,
-                            );
+                            self.set_status_banner(page, PillTone::Error, message, true);
                         }
                     }
                     if self.resume_preview_after_auth {
