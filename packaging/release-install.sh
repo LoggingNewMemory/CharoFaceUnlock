@@ -242,8 +242,15 @@ fi
 
 echo ""
 echo "Charo Face Unlock installed successfully!"
-if /usr/bin/faceunlock-ctl ping >/dev/null 2>&1; then
-    echo "  Service:    Running ($(/usr/bin/faceunlock-ctl ping))"
+ping_out=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if ping_out="$(/usr/bin/faceunlock-ctl ping 2>/dev/null)"; then
+        break
+    fi
+    sleep 0.15
+done
+if [[ -n "${ping_out}" ]]; then
+    echo "  Service:    Running (${ping_out})"
 else
     echo "  Service:    Check 'systemctl status charoface'"
 fi
