@@ -70,8 +70,6 @@ pub struct SystemSnapshot {
     pub models_dir: PathBuf,
     pub pam_services: Vec<PamServiceEntry>,
     pub profile: ProfileSummary,
-    pub avg_similarity: Option<f32>,
-    pub avg_unlock_secs: Option<f32>,
 }
 
 /// Result returned from a live `IpcRequest::Authenticate` call.
@@ -318,25 +316,6 @@ impl LinuxSystemBackend {
             created_unix_secs: None,
         }
     }
-
-    fn read_journal_metrics(&self) -> (Option<f32>, Option<f32>) {
-        let output = Command::new("journalctl")
-            .args([
-                "-u",
-                "charoface",
-                "-n",
-                "40",
-                "--no-pager",
-                "--output=short-iso",
-            ])
-            .output();
-
-        let Ok(out) = output else {
-            return (None, None);
-        };
-        let raw = String::from_utf8_lossy(&out.stdout);
-        parse_journal_metrics(&raw)
-    }
 }
 
 impl SystemBackend for LinuxSystemBackend {
@@ -345,7 +324,6 @@ impl SystemBackend for LinuxSystemBackend {
         let (pam_services, active_policy, pam_timeout_ms) = self.inspect_pam_services();
         let models_dir = resolve_models_dir();
         let profile = self.inspect_profile();
-        let (avg_similarity, avg_unlock_secs) = self.read_journal_metrics();
 
         let pam_so_size_kb = find_pam_so_size_kb();
 
@@ -360,8 +338,6 @@ impl SystemBackend for LinuxSystemBackend {
             models_dir,
             pam_services,
             profile,
-            avg_similarity,
-            avg_unlock_secs,
         }
     }
 
@@ -720,42 +696,6 @@ fn update_detected_policy(
     }
 }
 
-/// Computes average cosine similarity and unlock duration (seconds) from `charoface` logs.
-pub fn parse_journal_metrics(raw: &str) -> (Option<f32>, Option<f32>) {
-    let mut sims = Vec::new();
-    let mut times_ms = Vec::new();
-    for line in raw.lines() {
-        if line.contains("Face authentication succeeded") {
-            if let Some(sim) =
-                extract_field(line, "similarity=").and_then(|s| s.parse::<f32>().ok())
-            {
-                sims.push(sim);
-            }
-            if let Some(ms) = extract_field(line, "elapsed_ms=").and_then(|s| s.parse::<u64>().ok())
-            {
-                times_ms.push(ms);
-            }
-        }
-    }
-    let avg_sim = if sims.is_empty() {
-        None
-    } else {
-        Some(sims.iter().sum::<f32>() / sims.len() as f32)
-    };
-    let avg_secs = if times_ms.is_empty() {
-        None
-    } else {
-        Some((times_ms.iter().sum::<u64>() as f32 / times_ms.len() as f32) / 1000.0)
-    };
-    (avg_sim, avg_secs)
-}
-
-fn extract_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let idx = line.find(key)?;
-    let rest = &line[idx + key.len()..];
-    rest.split_whitespace().next()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,16 +711,5 @@ mod tests {
         );
         assert_eq!(pol, Some(AuthPolicy::PassiveAndBlink));
         assert_eq!(timeout, Some(7000));
-    }
-
-    #[test]
-    fn parses_journal_average_metrics() {
-        let sample = "\
-2026-12-16T14:48:32+07:00 host charoface[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.800 elapsed_ms=1000
-2026-12-16T14:50:12+07:00 host charoface[894]: INFO Face authentication succeeded user=\"yamada\" policy=PassiveAndBlink similarity=0.900 elapsed_ms=2000
-";
-        let (avg_sim, avg_secs) = parse_journal_metrics(sample);
-        assert!((avg_sim.unwrap() - 0.85).abs() < 1e-4);
-        assert!((avg_secs.unwrap() - 1.5).abs() < 1e-4);
     }
 }

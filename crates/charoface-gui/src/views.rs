@@ -262,77 +262,6 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
     let _ = draw_hud_pill(&painter, cursor_x + 8.0, hud_y, &fas_text, fas_emerald);
 }
 
-fn render_performance_card(app: &CharoGuiApp, ui: &mut Ui) {
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.label(
-            RichText::new("Recognition Performance")
-                .font(font_semibold(15.5))
-                .color(Palette::TEXT_PRIMARY),
-        );
-        ui.add_space(10.0);
-
-        let tile_w = ((ui.available_width() - 12.0) * 0.5).max(110.0);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-
-            ui.allocate_ui(Vec2::new(tile_w, 0.0), |ui| {
-                subtile_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(
-                        RichText::new("Cosine Similarity")
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
-                    );
-                    let sim_str = app
-                        .snapshot
-                        .avg_similarity
-                        .map(|s| format!("{s:.3}"))
-                        .unwrap_or_else(|| "--".to_string());
-                    ui.label(
-                        RichText::new(sim_str)
-                            .font(font_semibold(22.0))
-                            .color(Palette::PRIMARY_DARK),
-                    );
-                    ui.label(
-                        RichText::new(
-                            "0.72 base (0.68 @ 3D >= 0.93)\n3-of-5 window · MobileFaceNet",
-                        )
-                        .font(font_regular(11.0))
-                        .color(Palette::TEXT_MUTED),
-                    );
-                });
-            });
-
-            ui.allocate_ui(Vec2::new(tile_w, 0.0), |ui| {
-                subtile_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(
-                        RichText::new("Avg. Unlock Time")
-                            .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
-                    );
-                    let time_str = app
-                        .snapshot
-                        .avg_unlock_secs
-                        .map(|s| format!("{s:.2}s"))
-                        .unwrap_or_else(|| "--".to_string());
-                    ui.label(
-                        RichText::new(time_str)
-                            .font(font_semibold(22.0))
-                            .color(Palette::PRIMARY_DARK),
-                    );
-                    ui.label(
-                        RichText::new("Preloaded ONNX\nOn-demand V4L2")
-                            .font(font_regular(11.0))
-                            .color(Palette::TEXT_MUTED),
-                    );
-                });
-            });
-        });
-    });
-}
-
 fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
     let mut start_enroll: Option<Appearance> = None;
     let mut remove_glasses = false;
@@ -933,45 +862,7 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
     ui.add_space(16.0);
     render_camera_card(app, ui, 340.0);
     ui.add_space(16.0);
-    render_performance_card(app, ui);
-    ui.add_space(16.0);
     render_liveness_mode_card(app, ui);
-    ui.add_space(16.0);
-
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        split_row(
-            ui,
-            |ui| {
-                ui.label(
-                    RichText::new("PAM Authentication Timeout")
-                        .font(font_semibold(15.0))
-                        .color(Palette::TEXT_PRIMARY),
-                );
-            },
-            |ui| {
-                mono_chip(ui, &format!("{} ms", app.pam_timeout_ms), None);
-            },
-        );
-        ui.add_space(6.0);
-        if ui
-            .add(
-                egui::Slider::new(&mut app.pam_timeout_ms, 2000..=15000)
-                    .step_by(500.0)
-                    .suffix(" ms"),
-            )
-            .changed()
-        {
-            app.pam_dirty = true;
-        }
-        ui.label(
-            RichText::new(
-                "Recommended: 5000 ms (or 7000 ms for extra headroom with Passive + Blink).",
-            )
-            .font(font_regular(11.5))
-            .color(Palette::TEXT_SECONDARY),
-        );
-    });
 }
 
 fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {
