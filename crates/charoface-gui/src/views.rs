@@ -199,7 +199,6 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
 /// Circular mirrored camera aperture with 60-tick radial progress ring for face enrollment.
 fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &EnrollmentHud) {
     let mut cancel_now = false;
-    let mut skip_removal = false;
 
     card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -215,16 +214,17 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                                 .font(font_semibold(16.0))
                                 .color(Palette::PRIMARY_DARK),
                         );
-                        if hud.two_step {
-                            let (badge, tone) = if hud.awaiting_glasses_removal {
-                                ("Take Off Glasses", PillTone::Gold)
-                            } else if hud.appearance == Appearance::WithGlasses {
+                        if hud.two_step && !hud.awaiting_glasses_removal {
+                            let (badge, tone) = if hud.appearance == Appearance::WithGlasses {
                                 ("Glasses · Step 1 of 2", PillTone::Gold)
                             } else {
                                 ("Without Glasses · Step 2 of 2", PillTone::Emerald)
                             };
                             status_pill(ui, badge, tone, true);
-                        } else if hud.mode == EnrollmentMode::AutoDetect && hud.glasses_detected {
+                        } else if hud.mode == EnrollmentMode::AutoDetect
+                            && hud.glasses_detected
+                            && !hud.awaiting_glasses_removal
+                        {
                             status_pill(ui, "Glasses Detected", PillTone::Gold, false);
                         }
                     });
@@ -236,14 +236,8 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                 });
             },
             |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
                 if secondary_button(ui, "Cancel Enrollment").clicked() {
                     cancel_now = true;
-                }
-                if hud.awaiting_glasses_removal
-                    && secondary_button(ui, "Skip & Save Glasses Only").clicked()
-                {
-                    skip_removal = true;
                 }
             },
         );
@@ -330,9 +324,6 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
         });
     });
 
-    if skip_removal {
-        app.queue_command(AppCommand::SkipGlassesRemoval);
-    }
     if cancel_now {
         app.queue_command(AppCommand::CancelEnrollment);
     }

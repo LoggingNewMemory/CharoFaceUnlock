@@ -54,7 +54,6 @@ pub enum AppCommand {
     ToggleCameraPreview,
     SelectCameraDevice(PathBuf),
     StartEnrollment(EnrollmentMode),
-    SkipGlassesRemoval,
     CancelEnrollment,
     RemoveProfile { glasses_only: bool },
     ApplyPamConfig,
@@ -206,9 +205,6 @@ impl CharoGuiApp {
                     self.active_page = NavPage::FaceProfiles;
                     self.status_banner = None;
                     self.camera.start_enrollment(ctx.clone(), mode);
-                }
-                AppCommand::SkipGlassesRemoval => {
-                    self.camera.request_skip_glasses_removal();
                 }
                 AppCommand::CancelEnrollment => {
                     self.stop_camera_and_clear();

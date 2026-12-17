@@ -116,7 +116,6 @@ pub struct PreviewSample {
 pub struct CameraPreviewController {
     running: Arc<AtomicBool>,
     preview_mode_active: Arc<AtomicBool>,
-    skip_glasses_removal: Arc<AtomicBool>,
     mode: CameraMode,
     latest: Arc<Mutex<Option<PreviewSample>>>,
     enrollment_hud: Arc<Mutex<Option<EnrollmentHud>>>,
@@ -140,7 +139,6 @@ impl CameraPreviewController {
         Self {
             running: Arc::new(AtomicBool::new(false)),
             preview_mode_active: Arc::new(AtomicBool::new(false)),
-            skip_glasses_removal: Arc::new(AtomicBool::new(false)),
             mode: CameraMode::Idle,
             latest: Arc::new(Mutex::new(None)),
             enrollment_hud: Arc::new(Mutex::new(None)),
@@ -198,11 +196,6 @@ impl CameraPreviewController {
 
     pub fn enrollment_hud(&self) -> Option<EnrollmentHud> {
         self.enrollment_hud.lock().ok().and_then(|g| g.clone())
-    }
-
-    /// Requests skipping the optional glasses-removal second pass and saving the glasses pass now.
-    pub fn request_skip_glasses_removal(&self) {
-        self.skip_glasses_removal.store(true, Ordering::SeqCst);
     }
 
     /// Takes the completed enrollment mode & embedding vector batch once enrollment finishes.
@@ -314,7 +307,6 @@ impl CameraPreviewController {
         self.stop();
         self.running.store(true, Ordering::SeqCst);
         self.preview_mode_active.store(false, Ordering::SeqCst);
-        self.skip_glasses_removal.store(false, Ordering::SeqCst);
         self.mode = CameraMode::Enroll(mode);
         if let Ok(mut e) = self.error.lock() {
             *e = None;
@@ -325,7 +317,6 @@ impl CameraPreviewController {
         }
 
         let running = Arc::clone(&self.running);
-        let skip_flag = Arc::clone(&self.skip_glasses_removal);
         let latest = Arc::clone(&self.latest);
         let hud_arc = Arc::clone(&self.enrollment_hud);
         let error = Arc::clone(&self.error);
@@ -434,26 +425,6 @@ impl CameraPreviewController {
             let mut face_viewport = SmoothFaceViewport::default();
 
             while running.load(Ordering::Relaxed) {
-                if skip_flag.swap(false, Ordering::SeqCst)
-                    && let Some(entries) = session.skip_glasses_removal()
-                {
-                    if let Ok(mut guard) = hud_arc.lock()
-                        && let Some(hud) = guard.as_mut()
-                    {
-                        hud.awaiting_glasses_removal = false;
-                        hud.blink_stage = false;
-                        hud.stage_label = "Enrollment Complete".to_string();
-                        hud.guidance = format!(
-                            "Captured {} embeddings! Saving profile via Polkit...",
-                            entries.len()
-                        );
-                        hud.completed = Some(entries);
-                    }
-                    running.store(false, Ordering::SeqCst);
-                    ctx.request_repaint();
-                    break;
-                }
-
                 let frame = match camera.capture_frame() {
                     Ok(f) => f,
                     Err(err) => {
