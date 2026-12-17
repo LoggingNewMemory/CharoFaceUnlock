@@ -49,6 +49,11 @@ pub unsafe extern "C" fn pam_sm_authenticate(
             return PAM_IGNORE;
         };
 
+        let client = UnixSocketDaemonClient::new(config.clone());
+        if !client.is_enrolled(&username) {
+            return PAM_IGNORE;
+        }
+
         let prompt = match config.policy {
             Some(AuthPolicy::Blink | AuthPolicy::PassiveAndBlink) => {
                 "Face unlock: look at the camera and blink..."
@@ -59,7 +64,6 @@ pub unsafe extern "C" fn pam_sm_authenticate(
             pam_ffi::send_text_info(pamh, flags, config.quiet, prompt);
         }
 
-        let client = UnixSocketDaemonClient::new(config.clone());
         match client.authenticate(&username) {
             PamAuthDecision::Allow => {
                 unsafe {

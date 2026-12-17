@@ -25,6 +25,18 @@ use tokio::sync::oneshot;
 struct StubAuth;
 
 impl Authenticator for StubAuth {
+    fn profile_info(&self, username: &str) -> IpcResponse {
+        let enrolled = matches!(username, "yamada" | "spoofed" | "dark");
+        IpcResponse::ProfileInfo {
+            username: username.to_owned(),
+            enrolled,
+            standard_vectors: if enrolled { 15 } else { 0 },
+            glasses_vectors: 0,
+            total_vectors: if enrolled { 15 } else { 0 },
+            created_unix_secs: enrolled.then_some(1_700_000_000),
+        }
+    }
+
     fn authenticate(&self, request: &AuthRequest) -> IpcResponse {
         match request.username() {
             "yamada" => IpcResponse::AuthSuccess {
@@ -58,6 +70,7 @@ async fn pam_client_handles_allow_fallback_and_missing_daemon() {
         policy: None,
     };
     let offline_client = UnixSocketDaemonClient::new(offline_cfg.clone());
+    assert!(!offline_client.is_enrolled("yamada"));
     assert_eq!(
         offline_client.authenticate("yamada"),
         PamAuthDecision::Fallback { message: None }
@@ -84,6 +97,8 @@ async fn pam_client_handles_allow_fallback_and_missing_daemon() {
     let outcomes = tokio::task::spawn_blocking(move || {
         let client = UnixSocketDaemonClient::new(cfg);
         (
+            client.is_enrolled("yamada"),
+            client.is_enrolled("unknown_user"),
             client.authenticate("yamada"),
             client.authenticate("spoofed"),
             client.authenticate("dark"),
@@ -93,16 +108,18 @@ async fn pam_client_handles_allow_fallback_and_missing_daemon() {
     .await
     .unwrap();
 
-    assert_eq!(outcomes.0, PamAuthDecision::Allow);
+    assert!(outcomes.0);
+    assert!(!outcomes.1);
+    assert_eq!(outcomes.2, PamAuthDecision::Allow);
     assert!(matches!(
-        outcomes.1,
+        outcomes.3,
         PamAuthDecision::Fallback { message: Some(_) }
     ));
     assert!(matches!(
-        outcomes.2,
+        outcomes.4,
         PamAuthDecision::Fallback { message: Some(_) }
     ));
-    assert_eq!(outcomes.3, PamAuthDecision::Fallback { message: None });
+    assert_eq!(outcomes.5, PamAuthDecision::Fallback { message: None });
 
     let _ = tx.send(());
     srv_task.await.unwrap();

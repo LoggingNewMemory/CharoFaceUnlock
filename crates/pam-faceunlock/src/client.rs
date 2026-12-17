@@ -34,6 +34,12 @@ pub enum PamAuthDecision {
 
 /// Decoupled client contract used by the PAM C-ABI entrypoint.
 pub trait DaemonClient {
+    /// Checks whether `username` currently has an enrolled face profile in `charoface`.
+    ///
+    /// Returns `false` if the user is not enrolled or the daemon is unreachable so PAM can
+    /// skip straight to password authentication without emitting a misleading camera prompt.
+    fn is_enrolled(&self, username: &str) -> bool;
+
     fn authenticate(&self, username: &str) -> PamAuthDecision;
 }
 
@@ -51,6 +57,26 @@ impl UnixSocketDaemonClient {
 }
 
 impl DaemonClient for UnixSocketDaemonClient {
+    fn is_enrolled(&self, username: &str) -> bool {
+        let Ok(mut stream) = UnixStream::connect(&self.config.socket_path) else {
+            return false;
+        };
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+
+        let req = IpcRequest::ProfileInfo {
+            username: username.to_owned(),
+        };
+        if write_message(&mut stream, &req).is_err() {
+            return false;
+        }
+
+        matches!(
+            read_message::<_, IpcResponse>(&mut stream),
+            Ok(IpcResponse::ProfileInfo { enrolled: true, .. })
+        )
+    }
+
     fn authenticate(&self, username: &str) -> PamAuthDecision {
         let Ok(auth_req) =
             AuthRequest::with_policy(username, self.config.timeout_ms, self.config.policy)
