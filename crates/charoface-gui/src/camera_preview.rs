@@ -428,6 +428,7 @@ impl CameraPreviewController {
             let mut session = EnrollmentSession::new(
                 detector, liveness, landmarks, eye_state, embedder, glasses, enroll_cfg,
             );
+            let mut face_viewport = SmoothFaceViewport::default();
 
             while running.load(Ordering::Relaxed) {
                 if skip_flag.swap(false, Ordering::SeqCst)
@@ -460,7 +461,6 @@ impl CameraPreviewController {
 
                 let width = frame.width();
                 let height = frame.height();
-                let color_img = mirrored_circular_aperture(frame.as_rgb(), width, height, 280);
 
                 match session.process_frame(&frame, Instant::now()) {
                     Ok(step) => {
@@ -683,6 +683,18 @@ impl CameraPreviewController {
                     }
                 }
 
+                let (crop_cx, crop_cy, crop_side) =
+                    face_viewport.update(width, height, session.last_face_bbox());
+                let color_img = mirrored_circular_aperture(
+                    frame.as_rgb(),
+                    width,
+                    height,
+                    crop_cx,
+                    crop_cy,
+                    crop_side,
+                    280,
+                );
+
                 if let Ok(mut slot) = latest.lock() {
                     *slot = Some(PreviewSample {
                         image: color_img,
@@ -755,25 +767,90 @@ fn set_err(
     ctx.request_repaint();
 }
 
-/// Builds a horizontally mirrored, anti-aliased circular RGBA portrait (`diameter x diameter`)
-/// from a centered square crop of an RGB webcam frame for the OPlus Enrollment Studio aperture.
+/// Smoothly animated square face-tracking viewport (Xiaomi Face Unlock style).
+///
+/// Eases smoothly toward the detected face bounding box (`~1.72x` face size so the face fills
+/// the circular aperture naturally without jitter) and zooms back out when no face is visible.
+#[derive(Debug, Default)]
+struct SmoothFaceViewport {
+    state: Option<(f32, f32, f32)>, // (center_x, center_y, side)
+}
+
+impl SmoothFaceViewport {
+    fn update(
+        &mut self,
+        src_w: u32,
+        src_h: u32,
+        face_bbox: Option<BoundingBox>,
+    ) -> (f32, f32, f32) {
+        let fw = src_w.max(1) as f32;
+        let fh = src_h.max(1) as f32;
+        let full_side = fw.min(fh);
+
+        let (target_cx, target_cy, target_side) = match face_bbox {
+            Some(bbox) => {
+                // Keep comfortable headroom & chin margin (~58% face fill inside the circle)
+                // while preventing excessive digital zoom on tiny distant faces.
+                let min_side = (full_side * 0.42).max(120.0).min(full_side);
+                let side = (bbox.width.max(bbox.height) * 1.72).clamp(min_side, full_side);
+                let half = side * 0.5;
+                let center = bbox.center();
+                let cx = center.x.clamp(half, (fw - half).max(half));
+                // Slight upward offset so forehead/hair sit naturally centered in the circle.
+                let cy = (center.y - bbox.height * 0.04).clamp(half, (fh - half).max(half));
+                (cx, cy, side)
+            }
+            None => (fw * 0.5, fh * 0.5, full_side),
+        };
+
+        let next = match self.state {
+            Some((cx, cy, side)) => {
+                // Faster ease-in onto a detected face, gentle ease-out when stepping away.
+                let alpha = if face_bbox.is_some() { 0.18 } else { 0.10 };
+                let s = side + (target_side - side) * alpha;
+                let half = s * 0.5;
+                let x = (cx + (target_cx - cx) * alpha).clamp(half, (fw - half).max(half));
+                let y = (cy + (target_cy - cy) * alpha).clamp(half, (fh - half).max(half));
+                (x, y, s)
+            }
+            None => (fw * 0.5, fh * 0.5, full_side),
+        };
+
+        self.state = Some(next);
+        next
+    }
+}
+
+/// Builds a horizontally mirrored, bilinearly sampled, anti-aliased circular RGBA portrait
+/// (`diameter x diameter`) cropped around `(crop_cx, crop_cy)` with width `crop_side`.
 fn mirrored_circular_aperture(
     rgb: &[u8],
     src_w: u32,
     src_h: u32,
+    crop_cx: f32,
+    crop_cy: f32,
+    crop_side: f32,
     diameter: usize,
 ) -> egui::ColorImage {
-    let side = src_w.min(src_h) as f32;
-    let x0 = (src_w as f32 - side) * 0.5;
-    let y0 = (src_h as f32 - side) * 0.5;
-    let scale = side / diameter as f32;
+    let fw = src_w as usize;
+    let fh = src_h as usize;
+    let max_x = (src_w.saturating_sub(1)) as f32;
+    let max_y = (src_h.saturating_sub(1)) as f32;
+
+    let x0 = crop_cx - crop_side * 0.5;
+    let y0 = crop_cy - crop_side * 0.5;
+    let scale = crop_side / diameter as f32;
     let half = diameter as f32 * 0.5;
     let radius = half - 1.0;
 
     let mut rgba = vec![0u8; diameter * diameter * 4];
     for dy in 0..diameter {
         let fy = (dy as f32 + 0.5) - half;
-        let sy = (y0 + (dy as f32 + 0.5) * scale).clamp(0.0, (src_h - 1) as f32) as usize;
+        let src_y = (y0 + (dy as f32 + 0.5) * scale - 0.5).clamp(0.0, max_y);
+        let sy0 = src_y.floor() as usize;
+        let sy1 = (sy0 + 1).min(fh - 1);
+        let wy = src_y - sy0 as f32;
+
         for dx in 0..diameter {
             let fx = (dx as f32 + 0.5) - half;
             let dist = fx.hypot(fy);
@@ -783,12 +860,22 @@ fn mirrored_circular_aperture(
             }
             // Mirror horizontally so left/right head turns feel like a natural mirror.
             let mirrored_x = (diameter - 1 - dx) as f32 + 0.5;
-            let sx = (x0 + mirrored_x * scale).clamp(0.0, (src_w - 1) as f32) as usize;
-            let src_idx = (sy * src_w as usize + sx) * 3;
+            let src_x = (x0 + mirrored_x * scale - 0.5).clamp(0.0, max_x);
+            let sx0 = src_x.floor() as usize;
+            let sx1 = (sx0 + 1).min(fw - 1);
+            let wx = src_x - sx0 as f32;
+
+            let i00 = (sy0 * fw + sx0) * 3;
+            let i10 = (sy0 * fw + sx1) * 3;
+            let i01 = (sy1 * fw + sx0) * 3;
+            let i11 = (sy1 * fw + sx1) * 3;
+
             let dst_idx = (dy * diameter + dx) * 4;
-            rgba[dst_idx] = rgb[src_idx];
-            rgba[dst_idx + 1] = rgb[src_idx + 1];
-            rgba[dst_idx + 2] = rgb[src_idx + 2];
+            for c in 0..3 {
+                let top = rgb[i00 + c] as f32 * (1.0 - wx) + rgb[i10 + c] as f32 * wx;
+                let bot = rgb[i01 + c] as f32 * (1.0 - wx) + rgb[i11 + c] as f32 * wx;
+                rgba[dst_idx + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            }
             rgba[dst_idx + 3] = (alpha * 255.0).round() as u8;
         }
     }
@@ -815,5 +902,35 @@ pub fn list_v4l_devices() -> Vec<PathBuf> {
         vec![PathBuf::from("/dev/video0")]
     } else {
         found.into_iter().map(|(_, p)| p).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smooth_face_viewport_zooms_in_on_face_and_eases_back_out() {
+        let mut vp = SmoothFaceViewport::default();
+        // Initial frame starts at full centered square (320, 240, 480)
+        let (cx0, cy0, s0) = vp.update(640, 480, None);
+        assert_eq!((cx0, cy0, s0), (320.0, 240.0, 480.0));
+
+        // Detect an off-center face -> viewport should smoothly zoom in and track it
+        let face = BoundingBox::new(360.0, 140.0, 120.0, 160.0);
+        let mut last = (cx0, cy0, s0);
+        for _ in 0..30 {
+            last = vp.update(640, 480, Some(face));
+        }
+        // Converges near face center (420, ~214) and ~1.72 * 160 = 275px side
+        assert!(last.2 < 300.0 && last.2 > 250.0, "zoomed side={}", last.2);
+        assert!((last.0 - 420.0).abs() < 8.0, "tracked cx={}", last.0);
+
+        // When face leaves frame, smoothly eases back toward full 480px view
+        let mut wide = last;
+        for _ in 0..40 {
+            wide = vp.update(640, 480, None);
+        }
+        assert!(wide.2 > 450.0, "eased-out side={}", wide.2);
     }
 }

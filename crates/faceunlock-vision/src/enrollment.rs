@@ -17,7 +17,7 @@
 use std::time::{Duration, Instant};
 
 use faceunlock_core::{
-    Appearance, Embedding, EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget,
+    Appearance, BoundingBox, Embedding, EnrolledEmbedding, FaceDetection, HeadPose, PoseTarget,
 };
 
 use crate::blink::{EyeBlinkConfig, EyeBlinkObservation, EyeBlinkVerifier};
@@ -233,6 +233,7 @@ pub struct EnrollmentSession<D, L, M, C, E, G> {
     will_chain_standard: bool,
     removal_started_at: Option<Instant>,
     pass1_center_embeddings: Vec<Embedding>,
+    last_face_bbox: Option<BoundingBox>,
     last_capture_at: Option<Instant>,
     entries: Vec<EnrolledEmbedding>,
 }
@@ -283,6 +284,7 @@ where
             will_chain_standard: false,
             removal_started_at: None,
             pass1_center_embeddings: Vec::new(),
+            last_face_bbox: None,
             last_capture_at: None,
             entries: Vec::with_capacity(capacity),
         }
@@ -301,6 +303,12 @@ where
     #[inline]
     pub fn is_two_step_glasses_flow(&self) -> bool {
         self.will_chain_standard
+    }
+
+    /// Returns the most recently detected single-face bounding box (for UI auto-zoom framing).
+    #[inline]
+    pub fn last_face_bbox(&self) -> Option<BoundingBox> {
+        self.last_face_bbox
     }
 
     /// Allows the caller (GUI skip button or CLI keypress) to finish immediately during
@@ -330,22 +338,26 @@ where
 
         let luminance = frame.mean_luminance();
         if luminance < self.config.min_luminance {
+            self.last_face_bbox = None;
             self.reset_transient_streaks();
             return Ok(EnrollmentStep::LowLight { luminance });
         }
 
         let detections = self.detector.detect(frame)?;
         if detections.is_empty() {
+            self.last_face_bbox = None;
             self.reset_transient_streaks();
             return Ok(EnrollmentStep::NoFace);
         }
         if detections.len() > 1 {
+            self.last_face_bbox = None;
             self.reset_transient_streaks();
             return Ok(EnrollmentStep::MultipleFaces {
                 count: detections.len(),
             });
         }
         let face = detections[0];
+        self.last_face_bbox = Some(face.bbox);
 
         match self.stage {
             EnrollmentStage::FramingAndLiveness => self.step_framing(frame, &face),
