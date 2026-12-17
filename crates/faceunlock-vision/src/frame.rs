@@ -207,6 +207,27 @@ impl Frame {
         self.fast_mean_luminance() < min_luminance
     }
 
+    /// Returns a gamma-adjusted copy of this frame using a fast 256-entry lookup table
+    /// (`gamma < 1.0`, e.g. `0.72`, gently lifts dim shadows for YuNet detection and
+    /// MobileFaceNet alignment).
+    ///
+    /// Note: Keep MiniFASNet anti-spoofing on the **raw unmodified frame** so artificial
+    /// contrast boosting never distorts spoof/texture artifacts.
+    pub fn with_gamma(&self, gamma: f32) -> Self {
+        let g = gamma.clamp(0.25, 3.0);
+        let mut lut = [0u8; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            let norm = (i as f32) / 255.0;
+            *slot = (norm.powf(g) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        let data = self.data.iter().map(|&b| lut[b as usize]).collect();
+        Self {
+            width: self.width,
+            height: self.height,
+            data,
+        }
+    }
+
     /// Aligns the detected face in this frame to a canonical `112x112` ArcFace RGB crop.
     pub fn align_face_112(&self, detection: &FaceDetection) -> Result<Frame, VisionError> {
         align_face_112(self, &detection.landmarks)
@@ -261,5 +282,14 @@ mod tests {
         let frame = Frame::from_bgr(2, 1, &bgr).expect("valid bgr");
         assert_eq!(frame.pixel(0, 0), [30, 20, 10]);
         assert_eq!(frame.pixel(1, 0), [60, 50, 40]);
+    }
+
+    #[test]
+    fn gamma_lut_lifts_dim_shadows_and_preserves_endpoints() {
+        let frame = Frame::from_rgb(3, 1, vec![0, 0, 0, 40, 40, 40, 255, 255, 255]).unwrap();
+        let lifted = frame.with_gamma(0.72);
+        assert_eq!(lifted.pixel(0, 0), [0, 0, 0]);
+        assert!(lifted.pixel(1, 0)[0] > 60 && lifted.pixel(1, 0)[0] < 90);
+        assert_eq!(lifted.pixel(2, 0), [255, 255, 255]);
     }
 }

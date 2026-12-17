@@ -27,8 +27,8 @@ pub use error::CoreError;
 pub use geometry::{BoundingBox, FaceDetection, FaceLandmarks5, Point2D};
 pub use ipc::{
     AuthFailureReason, AuthPolicy, AuthRequest, DEFAULT_SOCKET_PATH, IpcRequest, IpcResponse,
-    MAX_AUTH_TIMEOUT_MS, MAX_IPC_MESSAGE_BYTES, decode_payload, encode_frame, read_message,
-    write_message,
+    LowLightAssistMode, MAX_AUTH_TIMEOUT_MS, MAX_IPC_MESSAGE_BYTES, decode_payload, encode_frame,
+    read_message, write_message,
 };
 pub use landmarks::{FACEMESH_LANDMARK_COUNT, FaceMesh468, HeadPose, PoseTarget};
 pub use math::{ARCFACE_REF_112, Affine2x3, cosine_similarity, l2_normalize};

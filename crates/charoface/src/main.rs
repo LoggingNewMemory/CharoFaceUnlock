@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use charoface::{
-    CameraPrewarmer, DEFAULT_PREWARM_TTL, DaemonCli, DaemonServer, PeerAuthPolicy,
+    CameraPrewarmer, DEFAULT_PREWARM_TTL, DaemonCli, DaemonServer, LowLightManager, PeerAuthPolicy,
     VisionAuthConfig, VisionAuthenticator, spawn_dbus_prewarmer,
 };
 use clap::Parser;
@@ -67,12 +67,21 @@ async fn main() -> ExitCode {
         Some(pw)
     };
 
+    let state_dir = cli
+        .data_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| cli.data_dir.clone());
+    let low_light = LowLightManager::new(Some(state_dir));
+
     let authenticator = match VisionAuthenticator::load(
         store,
         Some(cli.data_dir.clone()),
         &models_dir,
         auth_config,
         prewarmer.clone(),
+        low_light,
     ) {
         Ok(auth) => Arc::new(auth),
         Err(err) => {

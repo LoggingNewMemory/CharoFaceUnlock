@@ -31,6 +31,38 @@ pub const MAX_IPC_MESSAGE_BYTES: usize = 256 * 1024;
 /// Maximum authentication timeout accepted from a client (30 seconds).
 pub const MAX_AUTH_TIMEOUT_MS: u64 = 30_000;
 
+/// User-selectable low-light screen fill & brightness boost mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LowLightAssistMode {
+    /// Never boost screen brightness or show warm screen fill.
+    Off,
+    /// Automatically apply warm cream (`#FFF4E0`) screen fill + smooth brightness ramp-up
+    /// in dim/dark rooms, restoring immediately after auth finishes.
+    #[default]
+    Auto,
+    /// Smoothly ramp display backlight brightness only (no warm screen-fill overlay).
+    BrightnessOnly,
+}
+
+impl LowLightAssistMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::BrightnessOnly => "brightness-only",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "auto" => Some(Self::Auto),
+            "brightness-only" | "brightness_only" | "brightness" => Some(Self::BrightnessOnly),
+            _ => None,
+        }
+    }
+}
+
 /// Liveness policy selectable per authentication request (or as daemon default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuthPolicy {
@@ -120,6 +152,12 @@ pub enum IpcRequest {
         entries: Vec<EnrolledEmbedding>,
         replace_all: bool,
     },
+    /// Queries the active [`LowLightAssistMode`] and live assist state from `charoface`.
+    GetLowLightConfig,
+    /// Persists and applies a new [`LowLightAssistMode`] on `charoface`.
+    SetLowLightMode {
+        mode: LowLightAssistMode,
+    },
 }
 
 /// Reason why an authentication attempt did not succeed.
@@ -155,6 +193,12 @@ pub enum IpcResponse {
     },
     CanFaceAuth {
         allowed: bool,
+    },
+    /// Active low-light assist configuration and live screen-fill state.
+    LowLightConfig {
+        mode: LowLightAssistMode,
+        assist_active: bool,
+        assist_intensity: f32,
     },
     AuthSuccess {
         username: String,

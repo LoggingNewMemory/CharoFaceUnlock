@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use faceunlock_core::{
     AuthFailureReason, AuthPolicy, AuthRequest, BinaryFileProfileStore, DEFAULT_SOCKET_PATH,
-    DEFAULT_USERS_DIR, EnrolledEmbedding, IpcRequest, IpcResponse, ProfileStore,
-    encode_enrolled_batch, read_message, write_message,
+    DEFAULT_USERS_DIR, EnrolledEmbedding, IpcRequest, IpcResponse, LowLightAssistMode,
+    ProfileStore, encode_enrolled_batch, read_message, write_message,
 };
 
 const SYSTEM_MODELS_DIR: &str = "/usr/share/faceunlock/models";
@@ -58,6 +58,7 @@ pub struct SystemSnapshot {
     pub daemon_online: bool,
     pub daemon_version: Option<String>,
     pub active_policy: AuthPolicy,
+    pub low_light_mode: LowLightAssistMode,
     pub pam_timeout_ms: u64,
     pub pam_so_size_kb: Option<u64>,
     pub models_dir: PathBuf,
@@ -81,6 +82,7 @@ pub enum ActionResult {
         mode: faceunlock_vision::EnrollmentMode,
         result: Result<[u8; 32], String>,
     },
+    LowLightModeUpdated(Result<LowLightAssistMode, String>),
     CommandFeedback(Result<String, String>),
     ScreenLockChanged(bool),
 }
@@ -91,6 +93,7 @@ pub trait SystemBackend: Send + Sync {
     fn run_live_auth(&self, username: &str, policy: AuthPolicy, timeout_ms: u64)
     -> LiveAuthOutcome;
     fn authorize_enrollment(&self, username: &str) -> Result<[u8; 32], String>;
+    fn set_low_light_mode(&self, mode: LowLightAssistMode) -> Result<LowLightAssistMode, String>;
     fn apply_pam_config(
         &self,
         policy: AuthPolicy,
@@ -287,6 +290,21 @@ impl LinuxSystemBackend {
         }
     }
 
+    fn query_low_light_mode_ipc(&self) -> LowLightAssistMode {
+        let Ok(mut stream) = UnixStream::connect(&self.socket_path) else {
+            return LowLightAssistMode::Auto;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+        if write_message(&mut stream, &IpcRequest::GetLowLightConfig).is_err() {
+            return LowLightAssistMode::Auto;
+        }
+        match read_message::<_, IpcResponse>(&mut stream) {
+            Ok(IpcResponse::LowLightConfig { mode, .. }) => mode,
+            _ => LowLightAssistMode::Auto,
+        }
+    }
+
     fn inspect_profile(&self) -> ProfileSummary {
         let username = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
 
@@ -314,6 +332,11 @@ impl LinuxSystemBackend {
 impl SystemBackend for LinuxSystemBackend {
     fn collect_snapshot(&self) -> SystemSnapshot {
         let (daemon_online, daemon_version) = self.ping_daemon();
+        let low_light_mode = if daemon_online {
+            self.query_low_light_mode_ipc()
+        } else {
+            LowLightAssistMode::Auto
+        };
         let (pam_services, active_policy, pam_timeout_ms) = self.inspect_pam_services();
         let models_dir = resolve_models_dir();
         let profile = self.inspect_profile();
@@ -324,6 +347,7 @@ impl SystemBackend for LinuxSystemBackend {
             daemon_online,
             daemon_version,
             active_policy,
+            low_light_mode,
             pam_timeout_ms,
             pam_so_size_kb,
             models_dir,
@@ -408,6 +432,20 @@ impl SystemBackend for LinuxSystemBackend {
             "Could not verify authorization with the background service. Make sure it is running."
                 .to_string()
         })
+    }
+
+    fn set_low_light_mode(&self, mode: LowLightAssistMode) -> Result<LowLightAssistMode, String> {
+        let mut stream = UnixStream::connect(&self.socket_path).map_err(|_| {
+            "Background service is not running. Start it in System Service.".to_string()
+        })?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        write_message(&mut stream, &IpcRequest::SetLowLightMode { mode })
+            .map_err(|_| "Could not update low-light setting.".to_string())?;
+        match read_message::<_, IpcResponse>(&mut stream) {
+            Ok(IpcResponse::LowLightConfig { mode, .. }) => Ok(mode),
+            _ => Err("Background service rejected low-light setting.".to_string()),
+        }
     }
 
     fn apply_pam_config(

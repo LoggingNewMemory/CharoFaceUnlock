@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use faceunlock_core::{
     Appearance, AuthFailureReason, AuthPolicy, AuthRequest, EnrolledEmbedding, IpcResponse,
-    ProfileStore, UserProfile,
+    LowLightAssistMode, ProfileStore, UserProfile,
 };
 use faceunlock_vision::{
     CameraConfig, CapturedFrame, ConsensusStatus, ConsensusTracker, EyeBlinkConfig,
@@ -34,14 +34,27 @@ use faceunlock_vision::{
 };
 use tracing::{debug, info, warn};
 
+use crate::low_light::{
+    DIM_LIGHT_GAMMA, LowLightAssistGuard, LowLightManager, LumaTier, NORMAL_LUMA_THRESHOLD,
+};
 use crate::prewarm::CameraPrewarmer;
 use crate::profile_cache::ProfileCache;
 
-/// Consecutive low-light frames (after initial cold-sensor ramp-up) required before aborting early.
+/// Consecutive low-light frames (after initial cold-sensor ramp-up & assist) required before aborting early.
 const LOW_LIGHT_ABORT_FRAMES: usize = 3;
 
-/// Maximum initial dark frames silently skipped while a newly opened V4L2 sensor stabilizes exposure.
+/// Initial frames silently skipped on cold V4L2 open before evaluating darkness so we never
+/// flash the display on frame 0 while the webcam sensor is still powering on.
+const COLD_SENSOR_WARMUP_FRAMES: usize = 3;
+
+/// Maximum initial dark frames skipped when low-light assist is Off.
 const MAX_COLD_SENSOR_DARK_FRAMES: usize = 6;
+
+/// Brief exposure-adaptation window after enabling screen fill / backlight boost before re-measuring luma.
+const EXPOSURE_ADAPT_WINDOW: Duration = Duration::from_millis(240);
+
+/// Strict minimum luminance used when low-light assist is turned Off by the user.
+const ASSIST_OFF_MIN_LUMA: f32 = 40.0;
 
 /// Brief pause before retrying V4L2 open on `EBUSY` so cooperating apps (e.g. `charoface-gui`)
 /// finish releasing `/dev/video*` on screen lock before falling back to PipeWire.
@@ -104,6 +117,24 @@ pub trait Authenticator: Send + Sync {
             reason: AuthFailureReason::Unauthorized,
         }
     }
+
+    /// Queries the active low-light assist mode and live screen-fill state.
+    fn low_light_config(&self) -> IpcResponse {
+        IpcResponse::LowLightConfig {
+            mode: LowLightAssistMode::Auto,
+            assist_active: false,
+            assist_intensity: 0.0,
+        }
+    }
+
+    /// Updates and persists the low-light assist mode.
+    fn set_low_light_mode(&self, mode: LowLightAssistMode) -> IpcResponse {
+        IpcResponse::LowLightConfig {
+            mode,
+            assist_active: false,
+            assist_intensity: 0.0,
+        }
+    }
 }
 
 /// Runtime thresholds for [`VisionAuthenticator`].
@@ -132,6 +163,7 @@ pub struct VisionAuthenticator<S> {
     config: VisionAuthConfig,
     models: Mutex<LoadedModels>,
     prewarmer: Option<Arc<CameraPrewarmer>>,
+    low_light: Arc<LowLightManager>,
 }
 
 impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
@@ -142,6 +174,7 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
         models_dir: &Path,
         config: VisionAuthConfig,
         prewarmer: Option<Arc<CameraPrewarmer>>,
+        low_light: Arc<LowLightManager>,
     ) -> Result<Self, VisionError> {
         let start = Instant::now();
         let profiles = ProfileCache::eager_load(store, data_dir);
@@ -204,6 +237,7 @@ impl<S: ProfileStore + Send + Sync> VisionAuthenticator<S> {
                 eye_state,
             }),
             prewarmer,
+            low_light,
         })
     }
 }
@@ -290,6 +324,25 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                     reason: AuthFailureReason::InternalError(err.to_string()),
                 }
             }
+        }
+    }
+
+    fn low_light_config(&self) -> IpcResponse {
+        let (assist_active, assist_intensity) = self.low_light.live_state();
+        IpcResponse::LowLightConfig {
+            mode: self.low_light.mode(),
+            assist_active,
+            assist_intensity,
+        }
+    }
+
+    fn set_low_light_mode(&self, mode: LowLightAssistMode) -> IpcResponse {
+        self.low_light.set_mode(mode);
+        let (assist_active, assist_intensity) = self.low_light.live_state();
+        IpcResponse::LowLightConfig {
+            mode,
+            assist_active,
+            assist_intensity,
         }
     }
 
@@ -409,16 +462,29 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
         let mut tracked_bbox = None;
         let auth_subject_cfg = PrimarySubjectConfig::for_auth();
 
+        let assist_mode = self.low_light.mode();
+        let luma_floor = if assist_mode == LowLightAssistMode::Off {
+            self.config.min_luminance.max(ASSIST_OFF_MIN_LUMA)
+        } else {
+            self.config.min_luminance
+        };
+        // RAII guard: smoothly restores original display backlight & clears screen fill on ANY exit path.
+        let mut low_light_guard: Option<LowLightAssistGuard> = None;
+        let mut adapt_until: Option<Instant> = None;
+
         while Instant::now() < deadline {
             raw_frame_index += 1;
-            let frame = match camera.capture_frame_fast_gated(self.config.min_luminance) {
+            let (frame, frame_luma) = match camera.capture_frame_fast_gated(luma_floor) {
                 Ok(CapturedFrame::DarkSkipped { luminance }) => {
                     dark_skipped += 1;
-                    // On cold sensor open, ignore initial dark auto-exposure frames without
-                    // triggering LowLight abort or wasting CPU on RGB decode / YuNet.
-                    let in_cold_warmup =
-                        !prewarmed && raw_frame_index <= MAX_COLD_SENSOR_DARK_FRAMES;
-                    if in_cold_warmup {
+                    // 1. Let cold V4L2 sensor finish its initial auto-exposure ramp before judging darkness
+                    //    so we never flash the display on frame 0.
+                    let warmup_limit = if assist_mode == LowLightAssistMode::Off {
+                        MAX_COLD_SENSOR_DARK_FRAMES
+                    } else {
+                        COLD_SENSOR_WARMUP_FRAMES
+                    };
+                    if !prewarmed && raw_frame_index <= warmup_limit {
                         debug!(
                             user = username,
                             frame = raw_frame_index,
@@ -427,12 +493,38 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                         );
                         continue;
                     }
+
+                    // 2. Avoid the chicken-and-egg trap: if still dark after warm-up and assist is
+                    //    enabled, ramp up display brightness + screen fill first, wait for V4L2
+                    //    exposure adaptation (~240ms), then re-measure luma on fresh frames.
+                    if assist_mode != LowLightAssistMode::Off && low_light_guard.is_none() {
+                        low_light_guard = self.low_light.activate(LumaTier::PitchBlack);
+                        adapt_until = Some(Instant::now() + EXPOSURE_ADAPT_WINDOW);
+                        low_light_streak = 0;
+                        info!(
+                            user = username,
+                            luminance,
+                            mode = assist_mode.as_str(),
+                            "Activated pitch-black low-light assist; waiting for camera exposure adaptation"
+                        );
+                        continue;
+                    }
+
+                    // 3. While V4L2 auto-exposure is still adapting to the boosted screen, drain stale frames.
+                    if let Some(until) = adapt_until {
+                        if Instant::now() < until {
+                            continue;
+                        }
+                        adapt_until = None;
+                    }
+
                     low_light_streak += 1;
                     if low_light_streak >= LOW_LIGHT_ABORT_FRAMES {
                         let elapsed_ms = t_req.elapsed().as_millis() as u64;
                         info!(
                             user = username,
                             luminance,
+                            assist_active = low_light_guard.is_some(),
                             prewarmed,
                             t_profile_ms,
                             t_cam_open_ms,
@@ -446,12 +538,39 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                     }
                     continue;
                 }
-                Ok(CapturedFrame::Ready { frame, .. }) => {
+                Ok(CapturedFrame::Ready { frame, luminance }) => {
                     if t_first_frame_ms.is_none() {
                         t_first_frame_ms = Some(t_req.elapsed().as_millis() as u64);
                     }
                     low_light_streak = 0;
-                    frame
+
+                    // 3-tier luma check for Dim (25..60) vs Normal (>= 60):
+                    let tier = LumaTier::classify(luminance);
+                    if tier != LumaTier::Normal
+                        && assist_mode != LowLightAssistMode::Off
+                        && (prewarmed || raw_frame_index > COLD_SENSOR_WARMUP_FRAMES)
+                    {
+                        if let Some(ref mut guard) = low_light_guard {
+                            if tier == LumaTier::PitchBlack {
+                                self.low_light.escalate(guard, tier);
+                            }
+                        } else {
+                            low_light_guard = self.low_light.activate(tier);
+                            if luminance < 40.0 {
+                                adapt_until = Some(Instant::now() + EXPOSURE_ADAPT_WINDOW);
+                                continue;
+                            }
+                        }
+                    }
+
+                    if let Some(until) = adapt_until {
+                        if Instant::now() < until {
+                            continue;
+                        }
+                        adapt_until = None;
+                    }
+
+                    (frame, luminance)
                 }
                 Err(err) => {
                     warn!(error = %err, "Frame capture error");
@@ -459,7 +578,17 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 }
             };
 
-            let detections = match models.detector.detect(&frame) {
+            let luma_tier = LumaTier::classify(frame_luma);
+            // Apply gentle gamma lift ONLY to YuNet detection & 112x112 alignment in dim light.
+            // MiniFASNet anti-spoofing ALWAYS evaluates the raw unmodified sensor frame.
+            let lifted_frame = if frame_luma < NORMAL_LUMA_THRESHOLD {
+                Some(frame.with_gamma(DIM_LIGHT_GAMMA))
+            } else {
+                None
+            };
+            let detect_frame = lifted_frame.as_ref().unwrap_or(&frame);
+
+            let detections = match models.detector.detect(detect_frame) {
                 Ok(dets) => dets,
                 Err(err) => {
                     return IpcResponse::AuthFailed {
@@ -469,8 +598,8 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
             };
             let Some(sel) = select_auth_subject(
                 &detections,
-                frame.width(),
-                frame.height(),
+                detect_frame.width(),
+                detect_frame.height(),
                 tracked_bbox,
                 &auth_subject_cfg,
             ) else {
@@ -512,8 +641,8 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 continue;
             }
 
-            // Stage 1: Optional passive anti-spoofing first (MiniFASNet >= 0.90), crowd-aware
-            // when a background bystander could bleed into the wide 4.0x v1se crop.
+            // Stage 1: Passive anti-spoofing ALWAYS on unmodified raw `frame` (never gamma-boosted),
+            // logging dim/dark liveness telemetry so low-light anti-spoofing remains auditable.
             let mut passive_score = None;
             if matches!(
                 active_policy,
@@ -523,11 +652,22 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 match liveness.assess_with_context(&frame, &detection.bbox, sel.bystanders_present)
                 {
                     Ok(score) if !score.is_live(self.config.liveness_threshold) => {
-                        debug!(
-                            user = username,
-                            real = score.real_probability(),
-                            "Passive anti-spoof rejected frame"
-                        );
+                        if luma_tier != LumaTier::Normal {
+                            info!(
+                                user = username,
+                                luma = frame_luma,
+                                tier = luma_tier.as_str(),
+                                real = score.real_probability(),
+                                assist_active = low_light_guard.is_some(),
+                                "Low-light passive anti-spoof rejected frame"
+                            );
+                        } else {
+                            debug!(
+                                user = username,
+                                real = score.real_probability(),
+                                "Passive anti-spoof rejected frame"
+                            );
+                        }
                         saw_spoof = true;
                         blink.reset();
                         consensus.reset();
@@ -544,8 +684,9 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                 }
             }
 
-            // Align 112x112 once and reuse for both batched eye-state CNN and MobileFaceNet.
-            let aligned = match frame.align_face_112(&detection) {
+            // Align 112x112 once (from gamma-lifted frame in dim light, raw frame in normal light)
+            // and reuse for both batched eye-state CNN and MobileFaceNet.
+            let aligned = match detect_frame.align_face_112(&detection) {
                 Ok(a) => a,
                 Err(err) => {
                     return IpcResponse::AuthFailed {
@@ -627,6 +768,9 @@ impl<S: ProfileStore + Send + Sync> Authenticator for VisionAuthenticator<S> {
                             camera = camera.backend_name(),
                             similarity = best_similarity,
                             threshold = active_threshold,
+                            luma = frame_luma,
+                            luma_tier = luma_tier.as_str(),
+                            low_light_assist = low_light_guard.as_ref().map(|g| g.tier().as_str()),
                             consensus_frames = frames,
                             prewarmed,
                             t_profile_ms,

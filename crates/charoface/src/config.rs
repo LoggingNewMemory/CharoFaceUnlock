@@ -80,8 +80,8 @@ pub struct DaemonCli {
     #[arg(long, default_value_t = 4)]
     pub parallax_frames: usize,
 
-    /// Minimum average BT.601 frame luminance before aborting early as low light (default: 40.0).
-    #[arg(long, default_value_t = 40.0)]
+    /// Hard minimum post-assist BT.601 luminance floor before aborting as low light (default: 22.0).
+    #[arg(long, default_value_t = 22.0)]
     pub min_luminance: f32,
 
     /// Disable D-Bus (`org.freedesktop.login1`) camera pre-warming on screen lock/wake.

@@ -36,7 +36,7 @@ pub struct StatusBanner {
 }
 
 use eframe::egui::{self, Color32, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
-use faceunlock_core::AuthPolicy;
+use faceunlock_core::{AuthPolicy, LowLightAssistMode};
 use faceunlock_vision::EnrollmentMode;
 
 use crate::camera_preview::{
@@ -104,6 +104,7 @@ pub enum AppCommand {
     TestLiveAuth,
     ToggleCameraPreview,
     SelectCameraDevice(PathBuf),
+    SetLowLightMode(LowLightAssistMode),
     StartEnrollment(EnrollmentMode),
     CancelEnrollment,
     DismissEnrollmentDone,
@@ -121,6 +122,7 @@ pub struct CharoGuiApp {
     page_entered_at: Instant,
     pub snapshot: SystemSnapshot,
     pub selected_policy: AuthPolicy,
+    pub low_light_mode: LowLightAssistMode,
     pub pam_timeout_ms: u64,
     pub pam_toggles: Vec<bool>,
     pub pam_dirty: bool,
@@ -152,6 +154,7 @@ impl CharoGuiApp {
 
         let snapshot = backend.collect_snapshot();
         let selected_policy = snapshot.active_policy;
+        let low_light_mode = snapshot.low_light_mode;
         let pam_timeout_ms = snapshot.pam_timeout_ms;
         let pam_toggles = snapshot.pam_services.iter().map(|s| s.enabled).collect();
         let (tx, rx) = mpsc::channel();
@@ -173,6 +176,7 @@ impl CharoGuiApp {
             page_entered_at: Instant::now(),
             snapshot,
             selected_policy,
+            low_light_mode,
             pam_timeout_ms,
             pam_toggles,
             pam_dirty: false,
@@ -304,6 +308,17 @@ impl CharoGuiApp {
                     if was_preview {
                         self.camera.start_preview(ctx.clone());
                     }
+                }
+                AppCommand::SetLowLightMode(mode) => {
+                    self.low_light_mode = mode;
+                    let backend = Arc::clone(&self.backend);
+                    let tx = self.tx.clone();
+                    let ctx_clone = ctx.clone();
+                    thread::spawn(move || {
+                        let res = backend.set_low_light_mode(mode);
+                        let _ = tx.send(ActionResult::LowLightModeUpdated(res));
+                        ctx_clone.request_repaint();
+                    });
                 }
                 AppCommand::StartEnrollment(mode) => {
                     self.confirm_delete_profile = false;
@@ -466,8 +481,18 @@ impl CharoGuiApp {
                         self.pam_timeout_ms = snap.pam_timeout_ms;
                         self.pam_toggles = snap.pam_services.iter().map(|s| s.enabled).collect();
                     }
+                    self.low_light_mode = snap.low_light_mode;
                     self.snapshot = snap;
                 }
+                ActionResult::LowLightModeUpdated(res) => match res {
+                    Ok(mode) => {
+                        self.low_light_mode = mode;
+                        self.snapshot.low_light_mode = mode;
+                    }
+                    Err(err) => {
+                        self.set_status_banner(NavPage::LivenessCamera, PillTone::Error, err, true);
+                    }
+                },
                 ActionResult::LiveAuth(outcome) => {
                     self.busy_action = false;
                     let page = self.pending_banner_page;
@@ -702,5 +727,63 @@ impl eframe::App for CharoGuiApp {
 
         self.process_commands(&ctx);
         self.update_banner_timer(&ctx);
+        self.render_warm_low_light_fill(ui);
+    }
+}
+
+impl CharoGuiApp {
+    /// Renders a gentle warm ivory/cream (`#FFF4E0`) perimeter ring/vignette during dim-light
+    /// enrollment when `LowLightAssistMode::Auto` is active — brightening the user's face softly
+    /// from the window edges while keeping the center softer to avoid harsh glasses glare.
+    fn render_warm_low_light_fill(&self, ui: &egui::Ui) {
+        let ctx = ui.ctx();
+        let want_fill = self.low_light_mode == LowLightAssistMode::Auto
+            && matches!(self.camera.mode(), CameraMode::Enroll(_))
+            && self
+                .latest_enroll_hud
+                .as_ref()
+                .is_some_and(|h| h.mean_luma < 58.0);
+
+        let target = if want_fill {
+            let luma = self
+                .latest_enroll_hud
+                .as_ref()
+                .map(|h| h.mean_luma)
+                .unwrap_or(40.0);
+            if luma < 25.0 { 0.85 } else { 0.62 }
+        } else {
+            0.0
+        };
+
+        let intensity = ctx.animate_value_with_time(
+            ui.make_persistent_id("charo_warm_fill_intensity"),
+            target,
+            0.30,
+        );
+        if intensity <= 0.01 {
+            return;
+        }
+
+        let screen = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            ui.make_persistent_id("charo_warm_fill_layer"),
+        ));
+        // Soft warm cream `#FFF4E0` stepped perimeter frame (brighter edges, clear center).
+        let border_steps = [(0.0, 26.0, 0.72), (26.0, 24.0, 0.42), (50.0, 24.0, 0.18)];
+        for (inset, stroke_w, weight) in border_steps {
+            let r = screen.shrink(inset + stroke_w * 0.5);
+            if r.width() <= 0.0 || r.height() <= 0.0 {
+                continue;
+            }
+            let alpha = (intensity * weight * 255.0).round().clamp(0.0, 255.0) as u8;
+            let col = Color32::from_rgba_unmultiplied(0xFF, 0xF4, 0xE0, alpha);
+            painter.rect_stroke(
+                r,
+                egui::CornerRadius::ZERO,
+                Stroke::new(stroke_w, col),
+                egui::StrokeKind::Middle,
+            );
+        }
     }
 }

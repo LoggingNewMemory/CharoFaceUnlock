@@ -21,7 +21,7 @@
 use eframe::egui::{
     self, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
 };
-use faceunlock_core::AuthPolicy;
+use faceunlock_core::{AuthPolicy, LowLightAssistMode};
 use faceunlock_vision::EnrollmentMode;
 
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
@@ -1088,10 +1088,87 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
         app.queue_command(AppCommand::SelectCameraDevice(dev));
     }
 
+    ui.add_space(14.0);
+    render_low_light_assist_card(app, ui);
+
     ui.add_space(16.0);
     render_camera_card(app, ui, 340.0);
     ui.add_space(16.0);
     render_liveness_mode_card(app, ui);
+}
+
+fn render_low_light_assist_card(app: &mut CharoGuiApp, ui: &mut Ui) {
+    let mut selected_mode: Option<LowLightAssistMode> = None;
+    let current = app.low_light_mode;
+
+    card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        split_row_centered(
+            ui,
+            34.0,
+            |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.5;
+                    ui.label(
+                        RichText::new("Low-Light Screen Fill")
+                            .font(font_semibold(14.5))
+                            .color(Palette::TEXT_PRIMARY),
+                    );
+                    let desc = match current {
+                        LowLightAssistMode::Off => {
+                            "Disabled — never brightens the screen in dark rooms"
+                        }
+                        LowLightAssistMode::Auto => {
+                            "Gently brightens the screen with warm cream light in dim rooms"
+                        }
+                        LowLightAssistMode::BrightnessOnly => {
+                            "Smoothly raises display brightness only when lighting is dim"
+                        }
+                    };
+                    ui.label(
+                        RichText::new(desc)
+                            .font(font_regular(11.5))
+                            .color(Palette::TEXT_SECONDARY),
+                    );
+                });
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // Right-to-left layout renders rightmost item first
+                let options = [
+                    (LowLightAssistMode::BrightnessOnly, "Brightness Only"),
+                    (LowLightAssistMode::Auto, "Auto"),
+                    (LowLightAssistMode::Off, "Off"),
+                ];
+                for (mode, label) in options {
+                    let is_active = current == mode;
+                    let clicked = if is_active {
+                        small_primary_button(ui, label).clicked()
+                    } else {
+                        let btn = egui::Button::new(
+                            RichText::new(label)
+                                .font(font_semibold(12.0))
+                                .color(Palette::TEXT_PRIMARY),
+                        )
+                        .fill(Palette::SURFACE_LOW)
+                        .stroke(Stroke::new(1.0, Palette::OUTLINE_VARIANT))
+                        .corner_radius(CornerRadius::same(9))
+                        .min_size(Vec2::new(0.0, 30.0));
+                        ui.add(btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                    };
+                    if clicked && !is_active {
+                        selected_mode = Some(mode);
+                    }
+                }
+            },
+        );
+    });
+
+    if let Some(mode) = selected_mode {
+        app.queue_command(AppCommand::SetLowLightMode(mode));
+    }
 }
 
 fn render_pam_services(app: &mut CharoGuiApp, ui: &mut Ui) {

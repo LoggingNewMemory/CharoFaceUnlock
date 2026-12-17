@@ -388,6 +388,8 @@ async fn handle_client<A: Authenticator + 'static>(
                 }
             }
         }
+        IpcRequest::GetLowLightConfig => authenticator.low_light_config(),
+        IpcRequest::SetLowLightMode { mode } => authenticator.set_low_light_mode(mode),
         IpcRequest::Authenticate(auth_req) => {
             if !peer_policy.can_authenticate(peer_uid, auth_req.username()) {
                 warn!(

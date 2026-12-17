@@ -59,6 +59,7 @@ pub struct EnrollmentHud {
     pub pose_counts: [usize; 5],
     pub frames_per_pose: usize,
     pub blink_stage: bool,
+    pub mean_luma: f32,
     pub completed: Option<Vec<EnrolledEmbedding>>,
 }
 
@@ -76,6 +77,7 @@ impl EnrollmentHud {
             pose_counts: [0; 5],
             frames_per_pose,
             blink_stage: false,
+            mean_luma: 100.0,
             completed: None,
         }
     }
@@ -423,12 +425,14 @@ impl CameraPreviewController {
 
                 let width = frame.width();
                 let height = frame.height();
+                let frame_luma = frame.fast_mean_luminance();
 
                 match session.process_frame(&frame, Instant::now()) {
                     Ok(step) => {
                         if let Ok(mut guard) = hud_arc.lock()
                             && let Some(hud) = guard.as_mut()
                         {
+                            hud.mean_luma = frame_luma;
                             match step {
                                 EnrollmentStep::LowLight { .. } => {
                                     hud.face_locked = false;
