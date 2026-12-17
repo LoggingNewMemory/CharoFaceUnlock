@@ -597,14 +597,15 @@ impl CameraPreviewController {
                 let (crop_cx, crop_cy, crop_side) =
                     face_viewport.update(width, height, session.last_face_bbox());
 
-                let color_img = mirrored_square_aperture(
+                let color_img = mirrored_rect_aperture(
                     frame.as_rgb(),
                     width,
                     height,
                     crop_cx,
                     crop_cy,
                     crop_side,
-                    280,
+                    360,
+                    270,
                 );
 
                 if let Ok(mut slot) = latest.lock() {
@@ -724,38 +725,56 @@ impl SmoothFaceViewport {
     }
 }
 
-/// Builds a horizontally mirrored, bilinearly sampled square RGB portrait (`size x size`)
-/// cropped around `(crop_cx, crop_cy)` with width `crop_side` so the UI can smoothly morph
-/// its corner radius from a rounded square into a circle at 60 FPS.
-fn mirrored_square_aperture(
+/// Builds a horizontally mirrored, bilinearly sampled 4:3 rectangular RGB portrait
+/// (`out_w x out_h`) cropped around `(crop_cx, crop_cy)` with vertical span `crop_side`,
+/// preserving true aspect ratio so the UI can smoothly morph from a rounded rectangle
+/// into a circle without stretching.
+#[allow(clippy::too_many_arguments)]
+fn mirrored_rect_aperture(
     rgb: &[u8],
     src_w: u32,
     src_h: u32,
     crop_cx: f32,
     crop_cy: f32,
     crop_side: f32,
-    size: usize,
+    out_w: usize,
+    out_h: usize,
 ) -> egui::ColorImage {
     let fw = src_w as usize;
     let fh = src_h as usize;
     let max_x = (src_w.saturating_sub(1)) as f32;
     let max_y = (src_h.saturating_sub(1)) as f32;
+    let aspect = out_w as f32 / out_h.max(1) as f32;
 
-    let x0 = crop_cx - crop_side * 0.5;
-    let y0 = crop_cy - crop_side * 0.5;
-    let scale = crop_side / size as f32;
+    // Keep exact `out_w / out_h` aspect inside source bounds so pixels are never stretched.
+    let mut crop_h = crop_side.clamp(1.0, src_h.max(1) as f32);
+    let mut crop_w = crop_h * aspect;
+    if crop_w > src_w.max(1) as f32 {
+        crop_w = src_w.max(1) as f32;
+        crop_h = crop_w / aspect;
+    }
 
-    let mut out = vec![0u8; size * size * 3];
-    for dy in 0..size {
-        let src_y = (y0 + (dy as f32 + 0.5) * scale - 0.5).clamp(0.0, max_y);
+    let half_w = crop_w * 0.5;
+    let half_h = crop_h * 0.5;
+    let cx = crop_cx.clamp(half_w, (src_w as f32 - half_w).max(half_w));
+    let cy = crop_cy.clamp(half_h, (src_h as f32 - half_h).max(half_h));
+
+    let x0 = cx - half_w;
+    let y0 = cy - half_h;
+    let scale_x = crop_w / out_w as f32;
+    let scale_y = crop_h / out_h as f32;
+
+    let mut out = vec![0u8; out_w * out_h * 3];
+    for dy in 0..out_h {
+        let src_y = (y0 + (dy as f32 + 0.5) * scale_y - 0.5).clamp(0.0, max_y);
         let sy0 = src_y.floor() as usize;
         let sy1 = (sy0 + 1).min(fh - 1);
         let wy = src_y - sy0 as f32;
 
-        for dx in 0..size {
+        for dx in 0..out_w {
             // Mirror horizontally so left/right head turns feel like a natural mirror.
-            let mirrored_x = (size - 1 - dx) as f32 + 0.5;
-            let src_x = (x0 + mirrored_x * scale - 0.5).clamp(0.0, max_x);
+            let mirrored_x = (out_w - 1 - dx) as f32 + 0.5;
+            let src_x = (x0 + mirrored_x * scale_x - 0.5).clamp(0.0, max_x);
             let sx0 = src_x.floor() as usize;
             let sx1 = (sx0 + 1).min(fw - 1);
             let wx = src_x - sx0 as f32;
@@ -765,7 +784,7 @@ fn mirrored_square_aperture(
             let i01 = (sy1 * fw + sx0) * 3;
             let i11 = (sy1 * fw + sx1) * 3;
 
-            let dst_idx = (dy * size + dx) * 3;
+            let dst_idx = (dy * out_w + dx) * 3;
             for c in 0..3 {
                 let top = rgb[i00 + c] as f32 * (1.0 - wx) + rgb[i10 + c] as f32 * wx;
                 let bot = rgb[i01 + c] as f32 * (1.0 - wx) + rgb[i11 + c] as f32 * wx;
@@ -774,7 +793,7 @@ fn mirrored_square_aperture(
         }
     }
 
-    egui::ColorImage::from_rgb([size, size], &out)
+    egui::ColorImage::from_rgb([out_w, out_h], &out)
 }
 
 /// Scans `/dev/video*` for existing V4L2 video nodes sorted by index.

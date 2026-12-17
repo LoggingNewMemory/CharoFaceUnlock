@@ -162,12 +162,9 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
         let draw_size = tex_size * scale;
         let img_rect = Rect::from_center_size(rect.center(), draw_size);
 
-        painter.image(
-            tex.id(),
-            img_rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        egui::Image::from_texture(tex)
+            .corner_radius(CornerRadius::same(14))
+            .paint_at(ui, img_rect);
 
         if let Some(ref sample) = app.latest_preview {
             let sx = img_rect.width() / sample.width as f32;
@@ -240,12 +237,15 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
         let studio_h = 264.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, studio_h), Sense::hover());
         let center = rect.center();
-        let aperture_radius = 104.0;
-        let aperture_rect = Rect::from_center_size(center, Vec2::splat(aperture_radius * 2.0));
+        let aperture_radius: f32 = 104.0;
+        let aperture_h = aperture_radius * 2.0;
+        let rect_w = (aperture_h * 4.0 / 3.0).min((avail_w - 24.0).max(aperture_h));
 
-        // Smoothly morph corner radius from rounded square (20px) into a full circle (104px)
+        // Smoothly morph from a 4:3 rounded rectangle (corner_r = 18) into a circle (corner_r = 104)
         let morph = app.enroll_anim.morph_t;
-        let corner_r = (20.0 + (aperture_radius - 20.0) * morph).round() as u8;
+        let aperture_w = aperture_h + (rect_w - aperture_h) * (1.0 - morph);
+        let aperture_rect = Rect::from_center_size(center, Vec2::new(aperture_w, aperture_h));
+        let corner_r = (18.0 + (aperture_radius - 18.0) * morph).round() as u8;
 
         {
             let painter = ui.painter_at(rect);
@@ -259,7 +259,15 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
         if let Some(ref tex) = app.preview_texture
             && app.camera.is_running()
         {
+            let tex_size = tex.resolution_vec2();
+            let tex_aspect = (tex_size.x / tex_size.y.max(1.0)).max(0.01);
+            let rect_aspect = aperture_w / aperture_h;
+            let uv_w = (rect_aspect / tex_aspect).clamp(0.1, 1.0);
+            let u_pad = (1.0 - uv_w) * 0.5;
+            let uv = Rect::from_min_max(Pos2::new(u_pad, 0.0), Pos2::new(1.0 - u_pad, 1.0));
+
             egui::Image::from_texture(tex)
+                .uv(uv)
                 .corner_radius(CornerRadius::same(corner_r))
                 .paint_at(ui, aperture_rect);
         } else {
