@@ -410,18 +410,29 @@ if [[ "${REMOVE_PAM}" == true ]]; then
     exit 0
 fi
 
-# Interactive main menu when invoked without non-interactive flags.
-if [[ "${NON_INTERACTIVE}" == false && -z "${MODE}" && -z "${SERVICES_CSV}" ]]; then
-    echo "=== CharoFaceUnlock Setup ==="
-    echo "  1) Full setup (install/update binaries & models + configure PAM)"
+# Interactive main menu when invoked standalone without --skip-install or explicit CLI flags.
+HAS_SOURCE_INSTALLER=false
+if [[ -x "${ROOT_DIR}/packaging/install.sh" ]]; then
+    HAS_SOURCE_INSTALLER=true
+fi
+
+if [[ "${NON_INTERACTIVE}" == false && "${SKIP_INSTALL}" == false && -z "${MODE}" && -z "${SERVICES_CSV}" ]]; then
+    echo "=== Charo Face Unlock Setup ==="
+    if [[ "${HAS_SOURCE_INSTALLER}" == true ]]; then
+        echo "  1) Full setup (install/update binaries & models + configure PAM)"
+    else
+        echo "  1) Configure PAM services & liveness mode"
+    fi
     echo "  2) Switch PAM liveness mode (blink / noblink / passive-and-blink)"
     echo "  3) Enroll or manage face profile (with/without glasses)"
-    echo "  4) Remove CharoFaceUnlock from ${PAM_DIR}"
+    echo "  4) Remove Charo Face Unlock from ${PAM_DIR}"
     echo "  5) Exit"
     read -r -p "Choice [1-5] (default: 1): " action
     case "${action:-1}" in
         1)
-            SKIP_INSTALL=false
+            if [[ "${HAS_SOURCE_INSTALLER}" == false ]]; then
+                SKIP_INSTALL=true
+            fi
             ;;
         2)
             SKIP_INSTALL=true
@@ -444,7 +455,7 @@ if [[ "${NON_INTERACTIVE}" == false && -z "${MODE}" && -z "${SERVICES_CSV}" ]]; 
     esac
 fi
 
-if [[ "${SKIP_INSTALL}" == false ]]; then
+if [[ "${SKIP_INSTALL}" == false && "${HAS_SOURCE_INSTALLER}" == true ]]; then
     if ! "${ROOT_DIR}/download_model.sh" --verify >/dev/null 2>&1; then
         echo "Missing or incomplete ONNX models in ${ROOT_DIR}/models/; running ./download_model.sh..."
         "${ROOT_DIR}/download_model.sh"
