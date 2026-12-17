@@ -15,75 +15,39 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 #
-# Pre-built GitHub Release installer for Charo Face Unlock.
-# Installs binaries, PAM module, systemd daemon, desktop entry, licenses,
-# and SHA-256 verified ONNX models (bundled or fetched from upstream) while
-# preserving any existing enrolled user profiles in /var/lib/charoface/.
+# Simple pre-built GitHub Release installer for Charo Face Unlock.
+# Installs binaries, PAM module, desktop app, licenses, and SHA-256 verified
+# ONNX models while preserving any existing user profiles in /var/lib/charoface/.
+# Users configure their face profile and unlock services directly in Charo Face Unlock (GUI).
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-SKIP_PAM=false
 SKIP_VERIFY=false
-NON_INTERACTIVE=false
-MODE=""
-TIMEOUT_MS=""
-SERVICES_CSV=""
 
 usage() {
     cat <<'EOF'
 Usage: sudo ./install.sh [OPTIONS]
 
-Installs Charo Face Unlock from this pre-built release archive:
+Installs Charo Face Unlock on your system:
   1. Verifies release archive integrity against SHA256SUMS
-  2. Installs binaries, PAM shared library, desktop icon/launcher, licenses, and uninstall.sh
-  3. Installs and locks ONNX models in /usr/share/faceunlock/models/ (root:root, mode 0644),
-     fetching any models not bundled in this archive via ./download_model.sh
-  4. Enables and starts charoface.service (preserving /var/lib/charoface/ user profiles)
-  5. Configures Linux-PAM services via setup.sh (interactive menu by default)
+  2. Installs binaries, PAM module, desktop app, licenses, and uninstall.sh
+  3. Downloads/verifies the 7 ONNX models in /usr/share/faceunlock/models/ (root:root, 0644)
+  4. Enables and starts the background charoface service
+
+After installation, open "Charo Face Unlock" from your application menu
+(or run 'charoface-gui') to enroll your face and choose where to enable Face Unlock.
 
 Options:
-  --mode <passive-and-blink|blink|noblink>
-                          Liveness mode passed to setup.sh
-  --timeout <ms>          PAM timeout in ms passed to setup.sh (default: 5000)
-  --services <list>       Comma-separated PAM services (e.g. kde,polkit-1,sudo)
-  --skip-pam              Install/update binaries, models & daemon only (do not edit /etc/pam.d/*)
-  --skip-verify           Skip SHA256SUMS archive verification
-  -y, --yes               Non-interactive install with recommended defaults
-  -h, --help              Show this help message
-
-Examples:
-  sudo ./install.sh                                  # Interactive install
-  sudo ./install.sh --skip-pam                       # Upgrade binaries & daemon only
-  sudo ./install.sh -y --mode passive-and-blink      # Unattended install with defaults
+  --skip-verify   Skip SHA256SUMS archive verification
+  -h, --help      Show this help message
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --mode)
-            MODE="${2:-}"
-            shift 2
-            ;;
-        --timeout)
-            TIMEOUT_MS="${2:-}"
-            shift 2
-            ;;
-        --services)
-            SERVICES_CSV="${2:-}"
-            shift 2
-            ;;
-        --skip-pam)
-            SKIP_PAM=true
-            shift
-            ;;
         --skip-verify)
             SKIP_VERIFY=true
-            shift
-            ;;
-        -y|--yes)
-            NON_INTERACTIVE=true
             shift
             ;;
         -h|--help)
@@ -103,20 +67,19 @@ if [[ "${EUID}" -ne 0 ]]; then
     exit 1
 fi
 
-echo "Charo Face Unlock Release Installer"
+echo "Installing Charo Face Unlock..."
 
 # 1. Verify release archive checksums
 if [[ "${SKIP_VERIFY}" == false && -f "${ROOT_DIR}/SHA256SUMS" ]]; then
     echo ""
-    echo "==> [1/5] Verifying release file checksums (SHA256SUMS)..."
+    echo "==> [1/4] Verifying release files..."
     (cd "${ROOT_DIR}" && sha256sum -c SHA256SUMS --quiet)
-    echo "    All release files verified."
 else
     echo ""
-    echo "==> [1/5] Skipping SHA256SUMS verification."
+    echo "==> [1/4] Skipping checksum verification."
 fi
 
-# 2. Clean up legacy faceunlockd / faceunlock-gui and migrate profiles safely
+# Clean up legacy faceunlockd / faceunlock-gui and migrate profiles safely
 if systemctl list-unit-files faceunlockd.service >/dev/null 2>&1; then
     systemctl disable --now faceunlockd.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/faceunlockd.service
@@ -132,19 +95,18 @@ if [[ -d /var/lib/faceunlockd/users ]]; then
                 cp -a "${prof}" "/var/lib/charoface/users/${base}"
                 chown root:root "/var/lib/charoface/users/${base}"
                 chmod 600 "/var/lib/charoface/users/${base}"
-                echo "    Migrated enrolled profile: ${base}"
             fi
         fi
     done
     rm -rf /var/lib/faceunlockd
 fi
 
-# Ensure profile directory exists without touching existing user data
+# Ensure profile directory exists without touching existing enrolled face data
 install -o root -g root -dm700 /var/lib/charoface /var/lib/charoface/users
 
-# 3. Install binaries, PAM module, desktop integration, helper scripts, and license notices
+# 2. Install binaries, PAM module, desktop app, helper scripts, and licenses
 echo ""
-echo "==> [2/5] Installing binaries, PAM module, desktop app, and license notices..."
+echo "==> [2/4] Installing Charo Face Unlock binaries and desktop app..."
 install -o root -g root -Dm755 "${ROOT_DIR}/bin/charoface" /usr/bin/charoface
 install -o root -g root -Dm755 "${ROOT_DIR}/bin/faceunlock-ctl" /usr/bin/faceunlock-ctl
 if [[ -f "${ROOT_DIR}/bin/charoface-gui" ]]; then
@@ -184,9 +146,9 @@ if [[ -d "${ROOT_DIR}/LICENSES" ]]; then
     done
 fi
 
-# 4. Install bundled models (if present) and fetch any remaining models with SHA-256 verification
+# 3. Install bundled models (if present) or fetch missing models with SHA-256 verification
 echo ""
-echo "==> [3/5] Installing and verifying ONNX models in /usr/share/faceunlock/models/..."
+echo "==> [3/4] Installing and verifying ONNX models..."
 ALL_MODELS=(
     yunet.onnx
     minifasnet_v2.onnx
@@ -202,46 +164,22 @@ for model in "${ALL_MODELS[@]}"; do
     fi
 done
 
-# Download any missing models (e.g. mobilefacenet.onnx in clean releases) and verify all 7 SHA-256 hashes.
 if ! /usr/share/faceunlock/download_model.sh --verify --dir /usr/share/faceunlock/models >/dev/null 2>&1; then
     /usr/share/faceunlock/download_model.sh --dir /usr/share/faceunlock/models
 fi
 
-# Lock model directory & files to root:root read-only (0644) so non-root processes cannot tamper with weights.
 chown -R root:root /usr/share/faceunlock/models
 chmod 755 /usr/share/faceunlock/models
 chmod 644 /usr/share/faceunlock/models/*.onnx
 
-# 5. Install and restart systemd service
+# 4. Enable and start background service
 echo ""
-echo "==> [4/5] Enabling and starting charoface.service..."
+echo "==> [4/4] Starting background service..."
 install -o root -g root -Dm644 "${ROOT_DIR}/share/charoface.service" /etc/systemd/system/charoface.service
 systemctl daemon-reload
 systemctl enable charoface.service >/dev/null 2>&1 || true
 systemctl restart charoface.service
 
-# 6. Configure PAM services
-if [[ "${SKIP_PAM}" == false ]]; then
-    echo ""
-    echo "==> [5/5] Configuring Linux-PAM services..."
-    setup_args=("--skip-install" "--sync-services")
-    [[ -n "${MODE}" ]] && setup_args+=("--mode" "${MODE}")
-    [[ -n "${TIMEOUT_MS}" ]] && setup_args+=("--timeout" "${TIMEOUT_MS}")
-    [[ -n "${SERVICES_CSV}" ]] && setup_args+=("--services" "${SERVICES_CSV}")
-    [[ "${NON_INTERACTIVE}" == true ]] && setup_args+=("-y")
-
-    if [[ "${NON_INTERACTIVE}" == false && -z "${MODE}" && -z "${SERVICES_CSV}" ]]; then
-        /usr/share/faceunlock/setup.sh --skip-install
-    else
-        /usr/share/faceunlock/setup.sh "${setup_args[@]}"
-    fi
-else
-    echo ""
-    echo "==> [5/5] Skipping PAM configuration (--skip-pam)."
-fi
-
-echo ""
-echo "Charo Face Unlock installed successfully!"
 ping_out=""
 for _ in 1 2 3 4 5 6 7 8 9 10; do
     if ping_out="$(/usr/bin/faceunlock-ctl ping 2>/dev/null)"; then
@@ -249,10 +187,14 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     fi
     sleep 0.15
 done
+
+echo ""
+echo "Charo Face Unlock is installed!"
 if [[ -n "${ping_out}" ]]; then
-    echo "  Service:    Running (${ping_out})"
+    echo "  Service:   Running"
 else
-    echo "  Service:    Check 'systemctl status charoface'"
+    echo "  Service:   Check 'systemctl status charoface'"
 fi
-echo "  Open app:   charoface-gui (or launch 'Charo Face Unlock' from your application menu)"
-echo "  Uninstall:  sudo /usr/share/faceunlock/uninstall.sh"
+echo "  Next step: Open 'Charo Face Unlock' from your app menu (or run 'charoface-gui')"
+echo "             to set up your face and choose where to enable Face Unlock."
+echo "  Uninstall: sudo /usr/share/faceunlock/uninstall.sh"

@@ -43,7 +43,7 @@ cd charoface-v*-linux-x86_64
 sudo ./install.sh
 ```
 
-`install.sh` verifies `SHA256SUMS`, installs the pre-built binaries, PAM module, desktop app, licenses, and `uninstall.sh`, fetches and SHA-256-verifies the ONNX models into `/usr/share/faceunlock/models/` (`root:root`, mode `0644`), preserves any existing face profiles in `/var/lib/charoface/`, and configures Linux-PAM.
+`install.sh` verifies `SHA256SUMS`, installs the pre-built binaries, PAM module, desktop app, licenses, and `uninstall.sh`, fetches and verifies the ONNX models into `/usr/share/faceunlock/models/` (`root:root`, mode `0644`), and starts the background service. Then open **Charo Face Unlock** from your app menu (or run `charoface-gui`) to enroll your face and toggle where Face Unlock is enabled.
 
 ### Build & Install From Source (One-Command)
 
@@ -53,9 +53,7 @@ cd CharoFaceUnlock
 ./Install.sh
 ```
 
-`Install.sh` downloads and SHA-256 verifies all 7 ONNX models (~61 MiB; see [MODELS.md](MODELS.md)), compiles the Rust workspace in release mode, installs `charoface`, `faceunlock-ctl`, `charoface-gui` (with desktop icon/launcher), and `pam_faceunlock.so`, configures Linux-PAM, and offers first-time face enrollment.
-
-*(Run `./Install.sh --skip-pam --skip-enroll` later to rebuild and update installed binaries/daemon without changing `/etc/pam.d/*`.)*
+`Install.sh` downloads and SHA-256 verifies all 7 ONNX models (~61 MiB; see [MODELS.md](MODELS.md)), builds the Rust workspace in release mode, installs the binaries, desktop app, and `charoface.service`. Open **Charo Face Unlock** (`charoface-gui`) afterward to enroll your face and enable unlock services.
 
 ### Manual Step-by-Step Setup
 
