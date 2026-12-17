@@ -50,34 +50,7 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
         ui.add_space(10.0);
     }
 
-    let full_w = ui.available_width();
-    let gap = 16.0;
-
-    // Responsive 2-card Stitch "Dashboard": side-by-side when wide, stacked cleanly when compact.
-    if full_w >= 620.0 {
-        let half_w = (full_w - gap) * 0.5;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.allocate_ui_with_layout(
-                Vec2::new(half_w, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    render_liveness_mode_card(app, ui);
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(half_w, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    render_pam_services_card(app, ui);
-                },
-            );
-        });
-    } else {
-        render_liveness_mode_card(app, ui);
-        ui.add_space(gap);
-        render_pam_services_card(app, ui);
-    }
+    render_liveness_mode_card(app, ui);
 }
 
 fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) {
