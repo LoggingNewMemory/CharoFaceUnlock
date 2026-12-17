@@ -40,7 +40,7 @@ cd CharoFaceUnlock
 ./Install.sh
 ```
 
-`Install.sh` downloads and SHA-256 verifies all 5 ONNX models (~19 MB), compiles the Rust workspace in release mode, installs `charoface`, `faceunlock-ctl`, `charoface-gui` (with desktop icon/launcher), and `pam_faceunlock.so`, configures Linux-PAM, and offers first-time face enrollment.
+`Install.sh` downloads and SHA-256 verifies all 7 ONNX models (~61 MiB; see [MODELS.md](MODELS.md)), compiles the Rust workspace in release mode, installs `charoface`, `faceunlock-ctl`, `charoface-gui` (with desktop icon/launcher), and `pam_faceunlock.so`, configures Linux-PAM, and offers first-time face enrollment.
 
 *(Run `./Install.sh --skip-pam --skip-enroll` later to rebuild and update installed binaries/daemon without changing `/etc/pam.d/*`.)*
 
@@ -48,7 +48,7 @@ cd CharoFaceUnlock
 
 #### 1. Download ONNX models
 
-The repository does not track binary `.onnx` weights. Run `download_model.sh` to fetch all 5 required models (~19 MB total) and verify their SHA-256 checksums:
+The repository does not track binary `.onnx` weights. Run `download_model.sh` to fetch all 7 required models (~61 MiB total; only 5 models / ~17 MiB are loaded by the background `charoface` daemon) and verify their SHA-256 checksums. See [MODELS.md](MODELS.md) for the full SHA-256 manifest, upstream provenance, and license audit.
 
 ```bash
 git clone https://github.com/KanaWesleyYamada/CharoFaceUnlock.git
@@ -56,14 +56,17 @@ cd CharoFaceUnlock
 ./download_model.sh
 ```
 
-| Model file | Role | Size |
-| --- | --- | --- |
-| `models/yunet.onnx` | Face detection + 5-point landmarks (`face_detection_yunet_2023mar`) | ~228 KB |
-| `models/minifasnet_v2.onnx` | Passive anti-spoofing (`2.7x` crop) | ~1.7 MB |
-| `models/minifasnet_v1se.onnx` | Passive anti-spoofing (`4.0x` crop) | ~1.7 MB |
-| `models/mobilefacenet.onnx` | 512-d ArcFace face recognition (`w600k_mbf`) | ~13 MB |
-| `models/facemesh.onnx` | MediaPipe 468-point landmarks for 5-angle enrollment head pose | ~2.4 MB |
-| `models/eye_state.onnx` | MRL Eye-State CNN (`[2, 1, 32, 32]` batched) for glare-resistant blink verification | ~660 KB |
+| Model file | Role | Size | License |
+| --- | --- | --- | --- |
+| `models/yunet.onnx` | Face detection + 5-point landmarks (`face_detection_yunet_2023mar`) | ~227 KiB | MIT |
+| `models/minifasnet_v2.onnx` | Passive anti-spoofing (`2.7x` crop) | ~1.7 MiB | Apache-2.0 |
+| `models/minifasnet_v1se.onnx` | Passive anti-spoofing (`4.0x` crop) | ~1.7 MiB | Apache-2.0 |
+| `models/mobilefacenet.onnx` | 512-d ArcFace face recognition (`w600k_mbf`) | ~13 MiB | Non-Commercial\* |
+| `models/eye_state.onnx` | MRL Eye-State CNN (`[2, 1, 32, 32]` batched) for glare-resistant blink verification | ~659 KiB | MIT |
+| `models/facemesh.onnx` | MediaPipe 468-point landmarks for 5-angle enrollment head pose *(enrollment only)* | ~2.4 MiB | Apache-2.0 |
+| `models/face_attrib_net.onnx` | Qualcomm FaceAttribNet for glasses auto-detection + mask/sunglasses guardrails *(enrollment only)* | ~41 MiB | BSD-3-Clause |
+
+*\*See [MODELS.md](MODELS.md) for full checksums and third-party model license details.*
 
 ### 2. Build in release mode
 
