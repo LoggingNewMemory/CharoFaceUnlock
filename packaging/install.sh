@@ -57,23 +57,42 @@ if [[ -d /var/lib/faceunlockd/users ]]; then
     rm -rf /var/lib/faceunlockd
 fi
 
-install -Dm755 "${RELEASE_DIR}/charoface" /usr/bin/charoface
-install -Dm755 "${RELEASE_DIR}/faceunlock-ctl" /usr/bin/faceunlock-ctl
+install -o root -g root -Dm755 "${RELEASE_DIR}/charoface" /usr/bin/charoface
+install -o root -g root -Dm755 "${RELEASE_DIR}/faceunlock-ctl" /usr/bin/faceunlock-ctl
 if [[ -f "${RELEASE_DIR}/charoface-gui" ]]; then
-    install -Dm755 "${RELEASE_DIR}/charoface-gui" /usr/bin/charoface-gui
-    install -Dm644 "${ROOT_DIR}/packaging/charofaceunlock.desktop" /usr/share/applications/charofaceunlock.desktop
+    install -o root -g root -Dm755 "${RELEASE_DIR}/charoface-gui" /usr/bin/charoface-gui
+    install -o root -g root -Dm644 "${ROOT_DIR}/packaging/charofaceunlock.desktop" /usr/share/applications/charofaceunlock.desktop
     if [[ -f "${ROOT_DIR}/Designs/Icon.png" ]]; then
-        install -Dm644 "${ROOT_DIR}/Designs/Icon.png" /usr/share/icons/hicolor/512x512/apps/charofaceunlock.png
+        install -o root -g root -Dm644 "${ROOT_DIR}/Designs/Icon.png" /usr/share/icons/hicolor/512x512/apps/charofaceunlock.png
         if command -v gtk-update-icon-cache >/dev/null 2>&1; then
             gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
         fi
     fi
 fi
-install -Dm755 "${ROOT_DIR}/setup.sh" /usr/share/faceunlock/setup.sh
+install -o root -g root -dm755 /usr/share/faceunlock /usr/share/faceunlock/models /usr/share/faceunlock/LICENSES
+install -o root -g root -Dm755 "${ROOT_DIR}/setup.sh" /usr/share/faceunlock/setup.sh
+if [[ -f "${ROOT_DIR}/uninstall.sh" ]]; then
+    install -o root -g root -Dm755 "${ROOT_DIR}/uninstall.sh" /usr/share/faceunlock/uninstall.sh
+fi
+if [[ -f "${ROOT_DIR}/download_model.sh" ]]; then
+    install -o root -g root -Dm755 "${ROOT_DIR}/download_model.sh" /usr/share/faceunlock/download_model.sh
+fi
+for doc in LICENSE MODELS.md CREDITS.md; do
+    if [[ -f "${ROOT_DIR}/${doc}" ]]; then
+        install -o root -g root -Dm644 "${ROOT_DIR}/${doc}" "/usr/share/faceunlock/${doc}"
+    fi
+done
+if [[ -d "${ROOT_DIR}/LICENSES" ]]; then
+    for lic in "${ROOT_DIR}/LICENSES/"*; do
+        if [[ -f "${lic}" ]]; then
+            install -o root -g root -Dm644 "${lic}" "/usr/share/faceunlock/LICENSES/$(basename "${lic}")"
+        fi
+    done
+fi
 
 # Install bundled ONNX Runtime shared library if present next to release binaries.
 if [[ -f "${RELEASE_DIR}/libonnxruntime.so" ]]; then
-    install -Dm755 "${RELEASE_DIR}/libonnxruntime.so" /usr/lib/libonnxruntime.so
+    install -o root -g root -Dm755 "${RELEASE_DIR}/libonnxruntime.so" /usr/lib/libonnxruntime.so
     ldconfig
 fi
 
@@ -82,19 +101,20 @@ PAM_DIR="/usr/lib/security"
 if [[ -d /usr/lib/x86_64-linux-gnu/security && ! -d /usr/lib/security ]]; then
     PAM_DIR="/usr/lib/x86_64-linux-gnu/security"
 fi
-install -Dm755 "${RELEASE_DIR}/libpam_faceunlock.so" "${PAM_DIR}/pam_faceunlock.so"
+install -o root -g root -Dm755 "${RELEASE_DIR}/libpam_faceunlock.so" "${PAM_DIR}/pam_faceunlock.so"
 
-# Install ONNX models to /usr/share/faceunlock/models/.
-install -dm755 /usr/share/faceunlock/models
+# Install ONNX models to /usr/share/faceunlock/models/ (locked root:root, 0644).
 missing_models=0
 for model in yunet.onnx minifasnet_v2.onnx minifasnet_v1se.onnx mobilefacenet.onnx facemesh.onnx eye_state.onnx face_attrib_net.onnx; do
     if [[ -f "${ROOT_DIR}/models/${model}" ]]; then
-        install -Dm644 "${ROOT_DIR}/models/${model}" "/usr/share/faceunlock/models/${model}"
+        install -o root -g root -Dm644 "${ROOT_DIR}/models/${model}" "/usr/share/faceunlock/models/${model}"
     else
         echo "Warning: models/${model} not found; run './download_model.sh' first." >&2
         ((missing_models++)) || true
     fi
 done
+chown -R root:root /usr/share/faceunlock/models
+chmod 755 /usr/share/faceunlock/models
 
 if (( missing_models > 0 )); then
     echo "Error: ${missing_models} required ONNX model(s) are missing in ${ROOT_DIR}/models/." >&2

@@ -32,7 +32,20 @@ CharoFaceUnlock separates heavy computer vision inference from Linux-PAM: a ligh
 
 ## Quick Start
 
-### One-Command Automated Install
+### Install From GitHub Release (Pre-built, No Rust Required)
+
+Download the latest `charoface-v*-linux-x86_64.tar.zst` and `.sha256` from **GitHub Releases**, then run:
+
+```bash
+sha256sum -c charoface-v*-linux-x86_64.tar.zst.sha256
+tar --zstd -xf charoface-v*-linux-x86_64.tar.zst
+cd charoface-v*-linux-x86_64
+sudo ./install.sh
+```
+
+`install.sh` verifies `SHA256SUMS`, installs the pre-built binaries, PAM module, desktop app, licenses, and `uninstall.sh`, fetches and SHA-256-verifies the ONNX models into `/usr/share/faceunlock/models/` (`root:root`, mode `0644`), preserves any existing face profiles in `/var/lib/charoface/`, and configures Linux-PAM.
+
+### Build & Install From Source (One-Command)
 
 ```bash
 git clone https://github.com/KanaWesleyYamada/CharoFaceUnlock.git
@@ -167,6 +180,33 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+## Packaging a GitHub Release
+
+```bash
+# Clean GitHub Release (recommended: pre-built binaries + LICENSES/ + auto-fetch models)
+./packaging/build-release.sh --version 0.1.0
+
+# Optional: bundle the 6 permissively licensed models (MIT/Apache-2.0/BSD-3-Clause)
+# while fetching only mobilefacenet.onnx from upstream at install time
+./packaging/build-release.sh --version 0.1.0 --bundle-permissive-models
+
+# Optional: offline all-in-one bundle (all 7 models + LICENSES/ + THIRD_PARTY_NOTICE.md)
+./packaging/build-release.sh --version 0.1.0 --all-in-one
+```
+
+Outputs a zstd-compressed `.tar.zst` tarball and `.sha256` checksum file in `dist/`.
+
+## Uninstall
+
+```bash
+# Cleanly revert PAM, remove service/binaries/models, and preserve /var/lib/charoface/
+sudo ./uninstall.sh
+# (or from anywhere after install: sudo /usr/share/faceunlock/uninstall.sh)
+
+# Also permanently delete enrolled face profiles in /var/lib/charoface/
+sudo ./uninstall.sh --purge-data
+```
+
 ## Credits
 
 - `@TPSoe0D8xH76870` - Icon picture
@@ -175,7 +215,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## License
 
-CharoFaceUnlock is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for details.
+CharoFaceUnlock program code is free software licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)**. See [LICENSE](LICENSE) for details.
+
+Third-party pre-trained ONNX models are loaded externally at runtime (never embedded in binaries) and remain subject to their respective upstream licenses; see [MODELS.md](MODELS.md), [CREDITS.md](CREDITS.md), and [`LICENSES/THIRD_PARTY_NOTICE.md`](LICENSES/THIRD_PARTY_NOTICE.md). The application icon (`Designs/Icon.png`) is credited separately to `@TPSoe0D8xH76870`.
 
 Copyright (C) 2026 Kana Wesley Yamada
 
