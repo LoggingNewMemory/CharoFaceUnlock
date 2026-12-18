@@ -502,23 +502,7 @@ pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
         }
 
         let fg = lerp_color(Palette::TEXT_PRIMARY, Palette::ON_PRIMARY, active_t);
-        let dot_center = Pos2::new(rect.left() + 18.0, rect.center().y);
-        if active_t < 0.99 {
-            ui.painter().circle_stroke(
-                dot_center,
-                3.2,
-                Stroke::new(1.2, with_alpha(Palette::TEXT_MUTED, 1.0 - active_t)),
-            );
-        }
-        if active_t > 0.01 {
-            ui.painter().circle_filled(
-                dot_center,
-                3.5 * (0.4 + 0.6 * active_t),
-                with_alpha(Palette::GOLD_HIGHLIGHT, active_t),
-            );
-        }
-
-        let text_pos = Pos2::new(rect.left() + 32.0, rect.center().y);
+        let text_pos = Pos2::new(rect.left() + 18.0, rect.center().y);
         let nav_font = if active_t > 0.5 {
             font_semibold(13.5)
         } else {
