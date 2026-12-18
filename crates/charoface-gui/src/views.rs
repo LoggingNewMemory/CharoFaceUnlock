@@ -65,9 +65,8 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
         .any(|s| s.available && s.enabled);
     let busy = app.busy_action;
 
-    let (dot_color, hero_title, cta_label) = if !daemon_online {
+    let (hero_title, cta_label) = if !daemon_online {
         (
-            Palette::ERROR_TEXT,
             "Background Service Offline",
             if busy {
                 "Restarting..."
@@ -76,20 +75,11 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
             },
         )
     } else if !profile_exists {
-        (
-            Palette::GOLD_HIGHLIGHT,
-            "Face Unlock Not Set Up",
-            "Set Up Face",
-        )
+        ("Face Unlock Not Set Up", "Set Up Face")
     } else if !any_service_enabled {
-        (
-            Palette::GOLD_HIGHLIGHT,
-            "Face Unlock Paused",
-            "Enable Services",
-        )
+        ("Face Unlock Paused", "Enable Services")
     } else {
         (
-            Palette::EMERALD_DOT,
             "Face Unlock is Ready",
             if busy {
                 "Scanning..."
@@ -106,17 +96,11 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
             ui,
             38.0,
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 4.5, dot_color);
-                    ui.label(
-                        RichText::new(hero_title)
-                            .font(font_semibold(16.0))
-                            .color(Palette::TEXT_PRIMARY),
-                    );
-                });
+                ui.label(
+                    RichText::new(hero_title)
+                        .font(font_semibold(16.0))
+                        .color(Palette::TEXT_PRIMARY),
+                );
             },
             |ui| {
                 if ui
