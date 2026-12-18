@@ -43,9 +43,11 @@ use crate::camera_preview::{
     CameraMode, CameraPreviewController, EnrollmentHud, PreviewSample, list_v4l_devices,
 };
 use crate::lock_watcher::spawn_screen_lock_watcher;
+use crate::preferences::{load_theme, save_theme};
 use crate::system::{ActionResult, LiveAuthOutcome, SystemBackend, SystemSnapshot};
 use crate::theme::{
-    Palette, PillTone, apply_theme, font_regular, font_semibold, load_brand_icon_texture, nav_item,
+    PillTone, ThemeMode, apply_theme, font_regular, font_semibold, load_brand_icon_texture,
+    nav_item, palette, set_theme, theme_switcher,
 };
 use crate::views::render_active_page;
 
@@ -113,12 +115,14 @@ pub enum AppCommand {
     DiscardPamEdits,
     RemoveAllPam,
     RestartDaemon,
+    SetTheme(ThemeMode),
 }
 
 /// Main desktop application state.
 pub struct CharoGuiApp {
     backend: Arc<dyn SystemBackend>,
     pub active_page: NavPage,
+    pub theme_mode: ThemeMode,
     page_entered_at: Instant,
     pub snapshot: SystemSnapshot,
     pub selected_policy: AuthPolicy,
@@ -149,7 +153,8 @@ pub struct CharoGuiApp {
 
 impl CharoGuiApp {
     pub fn new(cc: &eframe::CreationContext<'_>, backend: Arc<dyn SystemBackend>) -> Self {
-        apply_theme(&cc.egui_ctx);
+        let theme_mode = load_theme();
+        apply_theme(&cc.egui_ctx, theme_mode);
         let brand_icon = load_brand_icon_texture(&cc.egui_ctx);
 
         let snapshot = backend.collect_snapshot();
@@ -173,6 +178,7 @@ impl CharoGuiApp {
         Self {
             backend,
             active_page: NavPage::Overview,
+            theme_mode,
             page_entered_at: Instant::now(),
             snapshot,
             selected_policy,
@@ -446,6 +452,11 @@ impl CharoGuiApp {
                         ctx_clone.request_repaint();
                     });
                 }
+                AppCommand::SetTheme(mode) => {
+                    self.theme_mode = mode;
+                    save_theme(mode);
+                    set_theme(ctx, mode);
+                }
                 AppCommand::RestartDaemon => {
                     self.stop_camera_and_clear();
                     self.busy_action = true;
@@ -615,8 +626,8 @@ impl CharoGuiApp {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(Palette::SIDEBAR)
-                    .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
+                    .fill(palette().sidebar)
+                    .stroke(Stroke::new(1.0, palette().outline_soft))
                     .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ui, |ui| {
@@ -644,14 +655,14 @@ impl CharoGuiApp {
                     egui::Align2::LEFT_CENTER,
                     "Charo Face Unlock",
                     font_semibold(14.5),
-                    Palette::PRIMARY_DARK,
+                    palette().primary_dark,
                 );
                 ui.painter().text(
                     Pos2::new(text_x, cy + 8.5),
                     egui::Align2::LEFT_CENTER,
                     "By: Kana Wesley Yamada",
                     font_regular(10.5),
-                    Palette::TEXT_MUTED,
+                    palette().text_muted,
                 );
 
                 ui.add_space(22.0);
@@ -683,13 +694,21 @@ impl CharoGuiApp {
                     Pos2::new(nav_origin.x, pill_y),
                     Vec2::new(ui.available_width(), item_h),
                 );
-                ui.painter()
-                    .rect_filled(pill_rect, egui::CornerRadius::same(19), Palette::PRIMARY);
+                ui.painter().rect_filled(
+                    pill_rect,
+                    egui::CornerRadius::same(19),
+                    palette().primary,
+                );
 
                 for (page, label) in items {
                     if nav_item(ui, label, self.active_page == page).clicked() {
                         self.navigate_to(page);
                     }
+                }
+
+                ui.add_space(10.0);
+                if let Some(mode) = theme_switcher(ui, self.theme_mode) {
+                    self.queue_command(AppCommand::SetTheme(mode));
                 }
             });
     }
@@ -705,7 +724,7 @@ impl eframe::App for CharoGuiApp {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(Palette::BACKGROUND)
+                    .fill(palette().background)
                     .inner_margin(Margin::symmetric(20, 18)),
             )
             .show(ui, |ui| {

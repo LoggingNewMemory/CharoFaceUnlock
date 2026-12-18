@@ -27,10 +27,10 @@ use faceunlock_vision::EnrollmentMode;
 use crate::app::{AppCommand, CharoGuiApp, NavPage};
 use crate::camera_preview::{CameraMode, EnrollmentHud};
 use crate::theme::{
-    Palette, PillTone, RadialRingState, card_frame, draw_animated_checkmark,
-    draw_radial_enrollment_ring, draw_saving_ring, font_regular, font_semibold, primary_button,
-    radio_mode_card, secondary_button, small_primary_button, soft_divider, split_row,
-    split_row_centered, status_pill, subtile_frame, toggle_switch,
+    PillTone, RadialRingState, card_frame, draw_animated_checkmark, draw_radial_enrollment_ring,
+    draw_saving_ring, font_regular, font_semibold, palette, primary_button, radio_mode_card,
+    secondary_button, small_primary_button, soft_divider, split_row, split_row_centered,
+    status_pill, subtile_frame, toggle_switch,
 };
 
 /// Renders the currently selected sidebar page.
@@ -48,7 +48,7 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
     ui.label(
         RichText::new("Overview")
             .font(font_semibold(22.0))
-            .color(Palette::TEXT_PRIMARY),
+            .color(palette().text_primary),
     );
     ui.add_space(10.0);
 
@@ -99,7 +99,7 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.label(
                     RichText::new(hero_title)
                         .font(font_semibold(16.0))
-                        .color(Palette::TEXT_PRIMARY),
+                        .color(palette().text_primary),
                 );
             },
             |ui| {
@@ -146,7 +146,7 @@ fn render_overview(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new(title)
                             .font(font_semibold(13.5))
-                            .color(Palette::TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     );
                 },
                 |ui| {
@@ -198,10 +198,10 @@ fn render_banner_if_any(app: &mut CharoGuiApp, ui: &mut Ui) -> bool {
     }
 
     let (bg, fg) = match banner.tone {
-        PillTone::Emerald => (Palette::EMERALD_TINT, Palette::EMERALD_TEXT),
-        PillTone::Gold => (Palette::GOLD_TINT, Palette::GOLD_TEXT),
-        PillTone::Error => (Palette::ERROR_TINT, Palette::ERROR_TEXT),
-        PillTone::Neutral => (Palette::SURFACE_CONTAINER, Palette::TEXT_PRIMARY),
+        PillTone::Emerald => (palette().emerald_tint, palette().emerald_text),
+        PillTone::Gold => (palette().gold_tint, palette().gold_text),
+        PillTone::Error => (palette().error_tint, palette().error_text),
+        PillTone::Neutral => (palette().surface_container, palette().text_primary),
     };
 
     ui.scope(|ui| {
@@ -272,7 +272,7 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
                 ui.label(
                     RichText::new("Camera Preview")
                         .font(font_semibold(15.5))
-                        .color(Palette::TEXT_PRIMARY),
+                        .color(palette().text_primary),
                 );
             },
             |ui| {
@@ -313,7 +313,7 @@ fn render_camera_card(app: &mut CharoGuiApp, ui: &mut Ui, viewport_height: f32) 
             ui.label(
                 RichText::new(err)
                     .font(font_regular(12.0))
-                    .color(Palette::ERROR_TEXT),
+                    .color(palette().error_text),
             );
         }
     });
@@ -344,25 +344,25 @@ fn render_viewfinder(app: &CharoGuiApp, ui: &mut Ui, viewport_height: f32) {
                     Pos2::new(img_rect.left() + bbox.x * sx, img_rect.top() + bbox.y * sy),
                     Vec2::new(bbox.width * sx, bbox.height * sy),
                 );
-                draw_corner_brackets(&painter, face_rect, 16.0, Palette::GOLD_HIGHLIGHT);
+                draw_corner_brackets(&painter, face_rect, 16.0, palette().gold_highlight);
             }
             for eye in [sample.left_eye_center, sample.right_eye_center]
                 .into_iter()
                 .flatten()
             {
                 let pos = Pos2::new(img_rect.left() + eye.x * sx, img_rect.top() + eye.y * sy);
-                painter.circle_stroke(pos, 7.5, Stroke::new(1.4, Palette::GOLD_HIGHLIGHT));
-                painter.circle_filled(pos, 2.0, Palette::EMERALD_TINT);
+                painter.circle_stroke(pos, 7.5, Stroke::new(1.4, palette().gold_highlight));
+                painter.circle_filled(pos, 2.0, palette().emerald_tint);
             }
         }
     } else {
-        painter.rect_filled(rect, CornerRadius::same(14), Palette::SURFACE_CONTAINER);
+        painter.rect_filled(rect, CornerRadius::same(14), palette().surface_container);
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "Starting camera...",
             font_regular(12.5),
-            Palette::TEXT_SECONDARY,
+            palette().text_secondary,
         );
     }
 }
@@ -391,7 +391,7 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                 ui.label(
                     RichText::new(&hud.stage_label)
                         .font(font_semibold(16.0))
-                        .color(Palette::PRIMARY_DARK),
+                        .color(palette().primary_dark),
                 );
             },
             |ui| {
@@ -422,7 +422,7 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
             painter.rect_filled(
                 aperture_rect,
                 CornerRadius::same(corner_r),
-                Palette::SURFACE_CONTAINER,
+                palette().surface_container,
             );
         }
 
@@ -447,7 +447,7 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
                 egui::Align2::CENTER_CENTER,
                 "Starting camera...",
                 font_regular(12.0),
-                Palette::TEXT_SECONDARY,
+                palette().text_secondary,
             );
         }
 
@@ -477,7 +477,7 @@ fn render_circular_enrollment_card(app: &mut CharoGuiApp, ui: &mut Ui, hud: &Enr
             ui.label(
                 RichText::new(&hud.guidance)
                     .font(font_semibold(13.5))
-                    .color(Palette::TEXT_PRIMARY),
+                    .color(palette().text_primary),
             );
         });
         ui.add_space(4.0);
@@ -508,13 +508,13 @@ fn render_enrollment_saving_card(ui: &mut Ui, started_at: std::time::Instant) {
             ui.label(
                 RichText::new("Saving your face data...")
                     .font(font_semibold(17.5))
-                    .color(Palette::TEXT_PRIMARY),
+                    .color(palette().text_primary),
             );
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Finishing up...")
                     .font(font_regular(13.0))
-                    .color(Palette::TEXT_SECONDARY),
+                    .color(palette().text_secondary),
             );
         });
 
@@ -541,29 +541,29 @@ fn render_enrollment_done_card(app: &mut CharoGuiApp, ui: &mut Ui, started_at: s
             ui.label(
                 RichText::new("Face added")
                     .font(font_semibold(18.5))
-                    .color(Palette::TEXT_PRIMARY),
+                    .color(palette().text_primary),
             );
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Face unlock is now available.")
                     .font(font_regular(13.0))
-                    .color(Palette::TEXT_SECONDARY),
+                    .color(palette().text_secondary),
             );
 
             ui.add_space(28.0);
             ui.label(
                 RichText::new("Face data is stored locally on this device.")
                     .font(font_regular(11.5))
-                    .color(Palette::TEXT_MUTED),
+                    .color(palette().text_muted),
             );
             ui.add_space(12.0);
 
             let done_btn = egui::Button::new(
                 RichText::new("Done")
                     .font(font_semibold(13.5))
-                    .color(Palette::ON_PRIMARY),
+                    .color(palette().on_primary),
             )
-            .fill(Palette::PRIMARY_DARK)
+            .fill(palette().primary_dark)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(19))
             .min_size(Vec2::new(200.0, 38.0));
@@ -600,7 +600,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new("Face Data")
                             .font(font_semibold(15.5))
-                            .color(Palette::TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     );
                 } else {
                     ui.vertical(|ui| {
@@ -608,12 +608,12 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                         ui.label(
                             RichText::new("Face Data")
                                 .font(font_semibold(15.5))
-                                .color(Palette::TEXT_PRIMARY),
+                                .color(palette().text_primary),
                         );
                         ui.label(
                             RichText::new("Not set up yet")
                                 .font(font_regular(12.0))
-                                .color(Palette::TEXT_SECONDARY),
+                                .color(palette().text_secondary),
                         );
                     });
                 }
@@ -647,7 +647,7 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new("Delete saved face data")
                             .font(font_regular(12.0))
-                            .color(Palette::TEXT_MUTED),
+                            .color(palette().text_muted),
                     );
                 },
                 |ui| {
@@ -657,10 +657,10 @@ fn render_appearances_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                             let del_btn = egui::Button::new(
                                 RichText::new("Confirm Delete")
                                     .font(font_semibold(12.0))
-                                    .color(Palette::ERROR_TEXT),
+                                    .color(palette().error_text),
                             )
-                            .fill(Palette::ERROR_TINT)
-                            .stroke(Stroke::new(1.0, Palette::ERROR_TEXT))
+                            .fill(palette().error_tint)
+                            .stroke(Stroke::new(1.0, palette().error_text))
                             .corner_radius(CornerRadius::same(9))
                             .min_size(Vec2::new(0.0, 30.0));
                             if ui.add(del_btn).clicked() {
@@ -703,14 +703,14 @@ fn render_liveness_mode_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new("Unlock Security")
                             .font(font_semibold(15.5))
-                            .color(Palette::TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     );
                     ui.label(
                         RichText::new(
                             "Choose how strictly face unlock verifies that you are really there.",
                         )
                         .font(font_regular(11.5))
-                        .color(Palette::TEXT_SECONDARY),
+                        .color(palette().text_secondary),
                     );
                 });
             },
@@ -800,12 +800,12 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new("Where to Use Face Unlock")
                             .font(font_semibold(15.5))
-                            .color(Palette::TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     );
                     ui.label(
                         RichText::new("Turn face unlock on or off for each sign-in prompt")
                             .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
+                            .color(palette().text_secondary),
                     );
                 });
             },
@@ -838,9 +838,9 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(RichText::new(display).font(font_semibold(13.0)).color(
                             if available {
-                                Palette::TEXT_PRIMARY
+                                palette().text_primary
                             } else {
-                                Palette::TEXT_MUTED
+                                palette().text_muted
                             },
                         ));
                         ui.label(
@@ -850,7 +850,7 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                                 "Not installed on this system".to_string()
                             })
                             .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
+                            .color(palette().text_secondary),
                         );
                     });
                 },
@@ -883,7 +883,7 @@ fn render_pam_services_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new("Turn off face unlock for all sign-in prompts")
                             .font(font_regular(12.0))
-                            .color(Palette::TEXT_MUTED),
+                            .color(palette().text_muted),
                     );
                 },
                 |ui| {
@@ -922,7 +922,7 @@ fn render_daemon_models_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new("Background Service")
                             .font(font_semibold(15.5))
-                            .color(Palette::TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     );
                     if !app.snapshot.daemon_online {
                         status_pill(ui, "Offline", PillTone::Error, true);
@@ -1049,7 +1049,7 @@ fn render_liveness_camera(app: &mut CharoGuiApp, ui: &mut Ui) {
                 ui.label(
                     RichText::new("Camera Device")
                         .font(font_semibold(14.5))
-                        .color(Palette::TEXT_PRIMARY),
+                        .color(palette().text_primary),
                 );
             },
             |ui| {
@@ -1096,7 +1096,7 @@ fn render_low_light_assist_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new("Low-Light Screen Fill")
                             .font(font_semibold(14.5))
-                            .color(Palette::TEXT_PRIMARY),
+                            .color(palette().text_primary),
                     );
                     let desc = match current {
                         LowLightAssistMode::Off => {
@@ -1112,7 +1112,7 @@ fn render_low_light_assist_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                     ui.label(
                         RichText::new(desc)
                             .font(font_regular(11.5))
-                            .color(Palette::TEXT_SECONDARY),
+                            .color(palette().text_secondary),
                     );
                 });
             },
@@ -1132,10 +1132,10 @@ fn render_low_light_assist_card(app: &mut CharoGuiApp, ui: &mut Ui) {
                         let btn = egui::Button::new(
                             RichText::new(label)
                                 .font(font_semibold(12.0))
-                                .color(Palette::TEXT_PRIMARY),
+                                .color(palette().text_primary),
                         )
-                        .fill(Palette::SURFACE_LOW)
-                        .stroke(Stroke::new(1.0, Palette::OUTLINE_VARIANT))
+                        .fill(palette().surface_low)
+                        .stroke(Stroke::new(1.0, palette().outline_variant))
                         .corner_radius(CornerRadius::same(9))
                         .min_size(Vec2::new(0.0, 30.0));
                         ui.add(btn)
@@ -1191,12 +1191,12 @@ fn render_page_title(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.label(
         RichText::new(title)
             .font(font_semibold(24.0))
-            .color(Palette::PRIMARY_DARK),
+            .color(palette().primary_dark),
     );
     ui.label(
         RichText::new(subtitle)
             .font(font_regular(13.0))
-            .color(Palette::TEXT_SECONDARY),
+            .color(palette().text_secondary),
     );
 }
 
@@ -1207,14 +1207,14 @@ fn kv_row(ui: &mut Ui, key: &str, value: &str) {
             ui.label(
                 RichText::new(key)
                     .font(font_regular(12.0))
-                    .color(Palette::TEXT_SECONDARY),
+                    .color(palette().text_secondary),
             );
         },
         |ui| {
             ui.label(
                 RichText::new(value)
                     .font(font_regular(12.0))
-                    .color(Palette::TEXT_PRIMARY),
+                    .color(palette().text_primary),
             );
         },
     );

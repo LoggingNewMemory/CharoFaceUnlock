@@ -18,10 +18,11 @@
 //! matching the Stitch Dashboard (warm cream, espresso brown, honey gold, emerald green).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
-    Margin, Pos2, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 const GOOGLE_SANS_REGULAR_WOFF2: &[u8] =
@@ -72,82 +73,219 @@ pub fn font_semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(FONT_SEMIBOLD_KEY.into()))
 }
 
-/// Canonical color palette extracted from the Charo Face Unlock Stitch Design System.
-pub struct Palette;
-
-impl Palette {
-    // Surfaces
-    pub const BACKGROUND: Color32 = Color32::from_rgb(0xFF, 0xF8, 0xF5);
-    pub const SIDEBAR: Color32 = Color32::from_rgb(0xF9, 0xF2, 0xEF);
-    pub const CARD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-    pub const SURFACE_LOW: Color32 = Color32::from_rgb(0xF9, 0xF2, 0xEF);
-    pub const SURFACE_CONTAINER: Color32 = Color32::from_rgb(0xF3, 0xEC, 0xEA);
-    pub const OUTLINE_VARIANT: Color32 = Color32::from_rgb(0xD4, 0xC3, 0xBC);
-    pub const OUTLINE_SOFT: Color32 = Color32::from_rgb(0xE6, 0xD9, 0xD3);
-
-    // Primary (Espresso Brown)
-    pub const PRIMARY: Color32 = Color32::from_rgb(0x43, 0x27, 0x1A);
-    pub const PRIMARY_DARK: Color32 = Color32::from_rgb(0x2B, 0x13, 0x07);
-    pub const ON_PRIMARY: Color32 = Color32::WHITE;
-
-    // Text
-    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0x21, 0x1A, 0x14);
-    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x50, 0x44, 0x3F);
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x82, 0x74, 0x6F);
-
-    // Secondary (Honey Gold)
-    pub const GOLD_HIGHLIGHT: Color32 = Color32::from_rgb(0xFD, 0xB6, 0x48);
-    pub const GOLD_TINT: Color32 = Color32::from_rgb(0xFF, 0xEE, 0xDC);
-    pub const GOLD_BG_SELECTED: Color32 = Color32::from_rgb(0xFF, 0xF5, 0xE6);
-    pub const GOLD_TEXT: Color32 = Color32::from_rgb(0x70, 0x49, 0x00);
-
-    // Tertiary (Emerald Green)
-    pub const EMERALD: Color32 = Color32::from_rgb(0x0F, 0x51, 0x32);
-    pub const EMERALD_DOT: Color32 = Color32::from_rgb(0x19, 0x7A, 0x4B);
-    pub const EMERALD_TINT: Color32 = Color32::from_rgb(0xB0, 0xF1, 0xC7);
-    pub const EMERALD_TEXT: Color32 = Color32::from_rgb(0x00, 0x36, 0x1E);
-
-    // Error / Warning
-    pub const ERROR_TINT: Color32 = Color32::from_rgb(0xFF, 0xDA, 0xD6);
-    pub const ERROR_TEXT: Color32 = Color32::from_rgb(0x93, 0x00, 0x0A);
-
-    // Disabled switch track
-    pub const SWITCH_OFF: Color32 = Color32::from_rgb(0xDF, 0xD9, 0xD6);
+/// User-selectable application appearance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeMode {
+    Light,
+    Dark,
 }
 
-/// Applies the Charo Face Unlock light warm-cream visuals and embedded Google Sans WOFF2 fonts.
-pub fn apply_theme(ctx: &egui::Context) {
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Light => "Light",
+            ThemeMode::Dark => "Dark",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "light" | "Light" => Some(ThemeMode::Light),
+            "dark" | "Dark" => Some(ThemeMode::Dark),
+            _ => None,
+        }
+    }
+
+    const fn as_u8(self) -> u8 {
+        match self {
+            ThemeMode::Light => 0,
+            ThemeMode::Dark => 1,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => ThemeMode::Dark,
+            _ => ThemeMode::Light,
+        }
+    }
+}
+
+/// Canonical color palette extracted from the Charo Face Unlock Stitch Design System.
+pub struct Palette {
+    // Surfaces
+    pub background: Color32,
+    pub sidebar: Color32,
+    pub card: Color32,
+    pub surface_low: Color32,
+    pub surface_container: Color32,
+    pub outline_variant: Color32,
+    pub outline_soft: Color32,
+
+    // Primary (Espresso Brown in light / Honey Cream in dark)
+    pub primary: Color32,
+    pub primary_hover: Color32,
+    pub primary_dark: Color32,
+    pub on_primary: Color32,
+
+    // Text
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub text_muted: Color32,
+
+    // Secondary (Honey Gold)
+    pub gold_highlight: Color32,
+    pub gold_tint: Color32,
+    pub gold_bg_selected: Color32,
+    pub gold_text: Color32,
+
+    // Tertiary (Emerald Green)
+    pub emerald: Color32,
+    pub emerald_dot: Color32,
+    pub emerald_tint: Color32,
+    pub emerald_text: Color32,
+
+    // Error / Warning
+    pub error_tint: Color32,
+    pub error_text: Color32,
+
+    // Disabled switch track
+    pub switch_off: Color32,
+}
+
+const LIGHT_PALETTE: Palette = Palette {
+    background: Color32::from_rgb(0xFF, 0xF8, 0xF5),
+    sidebar: Color32::from_rgb(0xF9, 0xF2, 0xEF),
+    card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    surface_low: Color32::from_rgb(0xF9, 0xF2, 0xEF),
+    surface_container: Color32::from_rgb(0xF3, 0xEC, 0xEA),
+    outline_variant: Color32::from_rgb(0xD4, 0xC3, 0xBC),
+    outline_soft: Color32::from_rgb(0xE6, 0xD9, 0xD3),
+
+    primary: Color32::from_rgb(0x43, 0x27, 0x1A),
+    primary_hover: Color32::from_rgb(0x46, 0x35, 0x2F),
+    primary_dark: Color32::from_rgb(0x2B, 0x13, 0x07),
+    on_primary: Color32::WHITE,
+
+    text_primary: Color32::from_rgb(0x21, 0x1A, 0x14),
+    text_secondary: Color32::from_rgb(0x50, 0x44, 0x3F),
+    text_muted: Color32::from_rgb(0x82, 0x74, 0x6F),
+
+    gold_highlight: Color32::from_rgb(0xFD, 0xB6, 0x48),
+    gold_tint: Color32::from_rgb(0xFF, 0xEE, 0xDC),
+    gold_bg_selected: Color32::from_rgb(0xFF, 0xF5, 0xE6),
+    gold_text: Color32::from_rgb(0x70, 0x49, 0x00),
+
+    emerald: Color32::from_rgb(0x0F, 0x51, 0x32),
+    emerald_dot: Color32::from_rgb(0x19, 0x7A, 0x4B),
+    emerald_tint: Color32::from_rgb(0xB0, 0xF1, 0xC7),
+    emerald_text: Color32::from_rgb(0x00, 0x36, 0x1E),
+
+    error_tint: Color32::from_rgb(0xFF, 0xDA, 0xD6),
+    error_text: Color32::from_rgb(0x93, 0x00, 0x0A),
+
+    switch_off: Color32::from_rgb(0xDF, 0xD9, 0xD6),
+};
+
+const DARK_PALETTE: Palette = Palette {
+    background: Color32::from_rgb(0x17, 0x11, 0x0D),
+    sidebar: Color32::from_rgb(0x12, 0x0D, 0x0A),
+    card: Color32::from_rgb(0x21, 0x18, 0x12),
+    surface_low: Color32::from_rgb(0x1B, 0x13, 0x0F),
+    surface_container: Color32::from_rgb(0x2C, 0x21, 0x1A),
+    outline_variant: Color32::from_rgb(0x53, 0x42, 0x39),
+    outline_soft: Color32::from_rgb(0x3A, 0x2C, 0x24),
+
+    primary: Color32::from_rgb(0xF2, 0xC9, 0x8A),
+    primary_hover: Color32::from_rgb(0xFF, 0xD9, 0xA3),
+    primary_dark: Color32::from_rgb(0xFB, 0xEA, 0xDF),
+    on_primary: Color32::from_rgb(0x2B, 0x13, 0x07),
+
+    text_primary: Color32::from_rgb(0xF5, 0xEA, 0xE2),
+    text_secondary: Color32::from_rgb(0xC9, 0xB7, 0xAC),
+    text_muted: Color32::from_rgb(0x98, 0x85, 0x7A),
+
+    gold_highlight: Color32::from_rgb(0xFD, 0xB6, 0x48),
+    gold_tint: Color32::from_rgb(0x3D, 0x2B, 0x14),
+    gold_bg_selected: Color32::from_rgb(0x32, 0x25, 0x14),
+    gold_text: Color32::from_rgb(0xFF, 0xD2, 0x8A),
+
+    emerald: Color32::from_rgb(0x2E, 0x9B, 0x66),
+    emerald_dot: Color32::from_rgb(0x4C, 0xC9, 0x8A),
+    emerald_tint: Color32::from_rgb(0x18, 0x3B, 0x29),
+    emerald_text: Color32::from_rgb(0xB6, 0xF0, 0xCF),
+
+    error_tint: Color32::from_rgb(0x4A, 0x1E, 0x1C),
+    error_text: Color32::from_rgb(0xFF, 0xB4, 0xAB),
+
+    switch_off: Color32::from_rgb(0x40, 0x34, 0x2E),
+};
+
+static CURRENT_THEME: AtomicU8 = AtomicU8::new(ThemeMode::Light.as_u8());
+
+/// Returns the currently active application theme.
+pub fn current_theme() -> ThemeMode {
+    ThemeMode::from_u8(CURRENT_THEME.load(Ordering::Relaxed))
+}
+
+/// Returns the active color palette for the current theme.
+pub fn palette() -> &'static Palette {
+    match current_theme() {
+        ThemeMode::Light => &LIGHT_PALETTE,
+        ThemeMode::Dark => &DARK_PALETTE,
+    }
+}
+
+/// Applies the active theme's visuals and the embedded Google Sans WOFF2 fonts.
+pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     install_google_sans_fonts(ctx);
+    set_theme(ctx, mode);
+}
 
-    let mut visuals = egui::Visuals::light();
-    visuals.panel_fill = Palette::BACKGROUND;
-    visuals.window_fill = Palette::CARD;
-    visuals.faint_bg_color = Palette::SURFACE_LOW;
-    visuals.extreme_bg_color = Palette::CARD;
-    visuals.override_text_color = Some(Palette::TEXT_PRIMARY);
+/// Switches the active theme and refreshes egui visuals in place.
+pub fn set_theme(ctx: &egui::Context, mode: ThemeMode) {
+    CURRENT_THEME.store(mode.as_u8(), Ordering::Relaxed);
+    let p = palette();
 
-    visuals.widgets.noninteractive.bg_fill = Palette::SURFACE_LOW;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Palette::OUTLINE_VARIANT);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Palette::TEXT_PRIMARY);
+    let mut visuals = match mode {
+        ThemeMode::Light => egui::Visuals::light(),
+        ThemeMode::Dark => egui::Visuals::dark(),
+    };
+    visuals.panel_fill = p.background;
+    visuals.window_fill = p.card;
+    visuals.faint_bg_color = p.surface_low;
+    visuals.extreme_bg_color = p.card;
+    visuals.override_text_color = Some(p.text_primary);
+
+    visuals.widgets.noninteractive.bg_fill = p.surface_low;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.outline_variant);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(12);
 
-    visuals.widgets.inactive.bg_fill = Palette::CARD;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, Palette::OUTLINE_VARIANT);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Palette::TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = p.card;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.outline_variant);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
 
-    visuals.widgets.hovered.bg_fill = Palette::SURFACE_CONTAINER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Palette::PRIMARY);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Palette::TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_fill = p.surface_container;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.primary);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
 
-    visuals.widgets.active.bg_fill = Palette::PRIMARY;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, Palette::PRIMARY);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Palette::ON_PRIMARY);
+    visuals.widgets.active.bg_fill = p.primary;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.primary);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.on_primary);
     visuals.widgets.active.corner_radius = CornerRadius::same(10);
 
-    visuals.selection.bg_fill = Palette::GOLD_TINT;
-    visuals.selection.stroke = Stroke::new(1.0, Palette::GOLD_HIGHLIGHT);
+    visuals.selection.bg_fill = p.gold_tint;
+    visuals.selection.stroke = Stroke::new(1.0, p.gold_highlight);
 
     ctx.set_visuals(visuals);
 
@@ -156,6 +294,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.button_padding = Vec2::new(14.0, 8.0);
     style.spacing.scroll.bar_width = 7.0;
     ctx.set_global_style(style);
+    ctx.request_repaint();
 }
 
 /// Decompresses the bundled Google Sans Flex WOFF2 assets and registers them as the primary
@@ -193,8 +332,8 @@ fn install_google_sans_fonts(ctx: &egui::Context) {
 /// Standard white elevated card with subtle 1px warm outline and 16px corner radius.
 pub fn card_frame() -> Frame {
     Frame::new()
-        .fill(Palette::CARD)
-        .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
+        .fill(palette().card)
+        .stroke(Stroke::new(1.0, palette().outline_soft))
         .corner_radius(CornerRadius::same(16))
         .inner_margin(Margin::same(16))
 }
@@ -202,8 +341,8 @@ pub fn card_frame() -> Frame {
 /// Nested parchment tile frame inside a card (12px radius).
 pub fn subtile_frame() -> Frame {
     Frame::new()
-        .fill(Palette::SURFACE_LOW)
-        .stroke(Stroke::new(1.0, Palette::OUTLINE_SOFT))
+        .fill(palette().surface_low)
+        .stroke(Stroke::new(1.0, palette().outline_soft))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(14, 12))
 }
@@ -221,24 +360,24 @@ impl PillTone {
     fn colors(self) -> (Color32, Color32, Color32) {
         match self {
             PillTone::Emerald => (
-                Palette::EMERALD_TINT,
-                Palette::EMERALD_TEXT,
-                Palette::EMERALD_DOT,
+                palette().emerald_tint,
+                palette().emerald_text,
+                palette().emerald_dot,
             ),
             PillTone::Gold => (
-                Palette::GOLD_TINT,
-                Palette::GOLD_TEXT,
-                Palette::GOLD_HIGHLIGHT,
+                palette().gold_tint,
+                palette().gold_text,
+                palette().gold_highlight,
             ),
             PillTone::Error => (
-                Palette::ERROR_TINT,
-                Palette::ERROR_TEXT,
-                Palette::ERROR_TEXT,
+                palette().error_tint,
+                palette().error_text,
+                palette().error_text,
             ),
             PillTone::Neutral => (
-                Palette::SURFACE_CONTAINER,
-                Palette::TEXT_SECONDARY,
-                Palette::TEXT_MUTED,
+                palette().surface_container,
+                palette().text_secondary,
+                palette().text_muted,
             ),
         }
     }
@@ -284,10 +423,10 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
         13.0,
         36.0,
         10,
-        Palette::PRIMARY,
-        Color32::from_rgb(0x46, 0x35, 0x2F),
-        Palette::PRIMARY_DARK,
-        Palette::ON_PRIMARY,
+        palette().primary,
+        palette().primary_hover,
+        palette().primary_dark,
+        palette().on_primary,
         Stroke::NONE,
     )
 }
@@ -300,11 +439,11 @@ pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
         13.0,
         36.0,
         10,
-        Palette::CARD,
-        Palette::SURFACE_CONTAINER,
-        Palette::SURFACE_LOW,
-        Palette::TEXT_PRIMARY,
-        Stroke::new(1.0, Palette::OUTLINE_VARIANT),
+        palette().card,
+        palette().surface_container,
+        palette().surface_low,
+        palette().text_primary,
+        Stroke::new(1.0, palette().outline_variant),
     )
 }
 
@@ -316,10 +455,10 @@ pub fn small_primary_button(ui: &mut Ui, label: &str) -> Response {
         12.0,
         30.0,
         9,
-        Palette::PRIMARY,
-        Color32::from_rgb(0x46, 0x35, 0x2F),
-        Palette::PRIMARY_DARK,
-        Palette::ON_PRIMARY,
+        palette().primary,
+        palette().primary_hover,
+        palette().primary_dark,
+        palette().on_primary,
         Stroke::NONE,
     )
 }
@@ -386,7 +525,7 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
             0.12,
         );
         let radius = rect.height() * 0.5;
-        let track_color = lerp_color(Palette::SWITCH_OFF, Palette::EMERALD, how_on);
+        let track_color = lerp_color(palette().switch_off, palette().emerald, how_on);
         ui.painter()
             .rect_filled(rect, CornerRadius::same(radius as u8), track_color);
 
@@ -405,6 +544,66 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
     response
 }
 
+/// Renders the compact two-segment Light / Dark theme switcher used in the sidebar.
+/// Returns `Some(mode)` when the user selects a different theme.
+pub fn theme_switcher(ui: &mut Ui, current: ThemeMode) -> Option<ThemeMode> {
+    let mut selected = None;
+    let desired = Vec2::new(ui.available_width(), 32.0);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same(16), palette().surface_container);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(16),
+        Stroke::new(1.0, palette().outline_soft),
+        StrokeKind::Inside,
+    );
+
+    let pad = 3.0;
+    let gap = 2.0;
+    let seg_w = ((rect.width() - pad * 2.0 - gap) / 2.0).max(1.0);
+    for (idx, mode) in [ThemeMode::Light, ThemeMode::Dark].into_iter().enumerate() {
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(
+                rect.left() + pad + idx as f32 * (seg_w + gap),
+                rect.top() + pad,
+            ),
+            Vec2::new(seg_w, (rect.height() - pad * 2.0).max(1.0)),
+        );
+        let id = ui.make_persistent_id(("theme_switcher_seg", mode.key()));
+        let response = ui
+            .interact(seg_rect, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let active = current == mode;
+        let active_t = ui
+            .ctx()
+            .animate_bool_with_time(id.with("active"), active, 0.16);
+        if active_t > 0.01 {
+            painter.rect_filled(
+                seg_rect,
+                CornerRadius::same(13),
+                with_alpha(palette().primary, active_t),
+            );
+        }
+        let fg = lerp_color(palette().text_secondary, palette().on_primary, active_t);
+        painter.text(
+            seg_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            mode.label(),
+            font_semibold(11.5),
+            fg,
+        );
+        if response.clicked() && !active {
+            selected = Some(mode);
+        }
+    }
+    selected
+}
+
 /// Renders a smoothly animated selectable radio card matching the Unlock Security section.
 pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &str) -> Response {
     let id = ui.scope_id().with(("radio_mode_card", title));
@@ -417,11 +616,11 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
         .ctx()
         .animate_bool_with_time(id.with("hov"), hovered_prev && !selected, 0.14);
 
-    let base_fill = lerp_color(Palette::SURFACE_LOW, Palette::SURFACE_CONTAINER, hov_t);
-    let fill = lerp_color(base_fill, Palette::GOLD_BG_SELECTED, sel_t);
+    let base_fill = lerp_color(palette().surface_low, palette().surface_container, hov_t);
+    let fill = lerp_color(base_fill, palette().gold_bg_selected, sel_t);
 
-    let base_border = lerp_color(Palette::OUTLINE_SOFT, Palette::OUTLINE_VARIANT, hov_t);
-    let border_col = lerp_color(base_border, Palette::GOLD_HIGHLIGHT, sel_t);
+    let base_border = lerp_color(palette().outline_soft, palette().outline_variant, hov_t);
+    let border_col = lerp_color(base_border, palette().gold_highlight, sel_t);
     let border_w = 1.0 + 0.5 * sel_t;
     let stroke = Stroke::new(border_w, border_col);
 
@@ -441,7 +640,7 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
                         egui::Label::new(
                             RichText::new(title)
                                 .font(font_semibold(13.5))
-                                .color(Palette::TEXT_PRIMARY),
+                                .color(palette().text_primary),
                         )
                         .selectable(false),
                     );
@@ -449,7 +648,7 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
                         egui::Label::new(
                             RichText::new(description)
                                 .font(font_regular(12.0))
-                                .color(Palette::TEXT_SECONDARY),
+                                .color(palette().text_secondary),
                         )
                         .selectable(false)
                         .wrap(),
@@ -460,14 +659,14 @@ pub fn radio_mode_card(ui: &mut Ui, selected: bool, title: &str, description: &s
 
     let card_rect = inner.response.rect;
     let center = Pos2::new(card_rect.left() + 22.0, card_rect.center().y);
-    let ring_col = lerp_color(Palette::OUTLINE_VARIANT, Palette::PRIMARY, sel_t);
+    let ring_col = lerp_color(palette().outline_variant, palette().primary, sel_t);
     ui.painter()
         .circle_stroke(center, 7.0, Stroke::new(1.5, ring_col));
     if sel_t > 0.02 {
         ui.painter()
-            .circle_filled(center, 7.5 * sel_t, Palette::PRIMARY);
+            .circle_filled(center, 7.5 * sel_t, palette().primary);
         ui.painter()
-            .circle_filled(center, 3.0 * sel_t, Color32::WHITE);
+            .circle_filled(center, 3.0 * sel_t, palette().card);
     }
 
     let response = ui
@@ -497,11 +696,11 @@ pub fn nav_item(ui: &mut Ui, label: &str, active: bool) -> Response {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(19),
-                with_alpha(Palette::SURFACE_CONTAINER, hover_t),
+                with_alpha(palette().surface_container, hover_t),
             );
         }
 
-        let fg = lerp_color(Palette::TEXT_PRIMARY, Palette::ON_PRIMARY, active_t);
+        let fg = lerp_color(palette().text_primary, palette().on_primary, active_t);
         let text_pos = Pos2::new(rect.left() + 18.0, rect.center().y);
         let nav_font = if active_t > 0.5 {
             font_semibold(13.5)
@@ -521,7 +720,7 @@ pub fn soft_divider(ui: &mut Ui) {
     ui.painter().rect(
         rect,
         CornerRadius::ZERO,
-        Palette::OUTLINE_SOFT,
+        palette().outline_soft,
         Stroke::NONE,
         StrokeKind::Inside,
     );
@@ -631,7 +830,7 @@ pub fn draw_radial_enrollment_ring(
         painter.rect_stroke(
             aperture_rect.expand(1.0),
             CornerRadius::same(corner_radius),
-            Stroke::new(2.0, with_alpha(Palette::OUTLINE_VARIANT, square_alpha)),
+            Stroke::new(2.0, with_alpha(palette().outline_variant, square_alpha)),
             egui::StrokeKind::Outside,
         );
     }
@@ -648,7 +847,7 @@ pub fn draw_radial_enrollment_ring(
         ring_r,
         Stroke::new(
             track_w,
-            with_alpha(Palette::OUTLINE_VARIANT, ring_alpha * 0.75),
+            with_alpha(palette().outline_variant, ring_alpha * 0.75),
         ),
     );
 
@@ -663,7 +862,7 @@ pub fn draw_radial_enrollment_ring(
                 top_rad,
                 frac * std::f32::consts::TAU,
                 track_w,
-                with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha),
+                with_alpha(palette().gold_highlight, ring_alpha),
             );
         } else {
             let orbit = (state.time_secs as f32 * 2.5) % std::f32::consts::TAU;
@@ -674,7 +873,7 @@ pub fn draw_radial_enrollment_ring(
                 top_rad + orbit,
                 72.0_f32.to_radians(),
                 track_w,
-                with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha),
+                with_alpha(palette().gold_highlight, ring_alpha),
             );
         }
     } else if state.blink_stage {
@@ -686,7 +885,7 @@ pub fn draw_radial_enrollment_ring(
             top_rad + orbit,
             72.0_f32.to_radians(),
             track_w,
-            with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha),
+            with_alpha(palette().gold_highlight, ring_alpha),
         );
     } else {
         draw_arc(
@@ -696,7 +895,7 @@ pub fn draw_radial_enrollment_ring(
             top_rad,
             state.display_progress.clamp(0.0, 1.0) * std::f32::consts::TAU,
             track_w,
-            with_alpha(Palette::EMERALD_DOT, ring_alpha),
+            with_alpha(palette().emerald_dot, ring_alpha),
         );
 
         // Directional cue label outside the ring when turning head
@@ -735,14 +934,14 @@ pub fn draw_radial_enrollment_ring(
                     (center_deg - span_deg * 0.5).to_radians(),
                     span_deg.to_radians(),
                     2.8,
-                    with_alpha(Palette::GOLD_HIGHLIGHT, ring_alpha * pulse),
+                    with_alpha(palette().gold_highlight, ring_alpha * pulse),
                 );
                 painter.text(
                     label_pos,
                     egui::Align2::CENTER_CENTER,
                     text,
                     font_semibold(12.0),
-                    with_alpha(Palette::PRIMARY_DARK, ring_alpha),
+                    with_alpha(palette().primary_dark, ring_alpha),
                 );
             }
         }
@@ -766,13 +965,13 @@ pub fn draw_saving_ring(
     painter.circle_filled(
         center,
         radius,
-        with_alpha(Palette::EMERALD_TINT, shrink_t * 0.35),
+        with_alpha(palette().emerald_tint, shrink_t * 0.35),
     );
     // Subtle circular track
     painter.circle_stroke(
         center,
         radius,
-        Stroke::new(stroke_w, with_alpha(Palette::OUTLINE_VARIANT, 0.75)),
+        Stroke::new(stroke_w, with_alpha(palette().outline_variant, 0.75)),
     );
 
     // Smoothly transition from full completed circle (360°) into an orbiting 110° loading arc
@@ -785,7 +984,7 @@ pub fn draw_saving_ring(
         spin_rad,
         sweep_deg.to_radians(),
         stroke_w,
-        Palette::EMERALD_DOT,
+        palette().emerald_dot,
     );
 }
 
@@ -806,7 +1005,7 @@ pub fn draw_animated_checkmark(
     painter.circle_filled(
         center,
         radius,
-        with_alpha(Palette::EMERALD_TINT, fill_alpha),
+        with_alpha(palette().emerald_tint, fill_alpha),
     );
 
     // Animated circular outline sweeping clockwise from 12 o'clock
@@ -817,7 +1016,7 @@ pub fn draw_animated_checkmark(
         -std::f32::consts::FRAC_PI_2,
         circle_t * std::f32::consts::TAU,
         stroke_w,
-        Palette::EMERALD_DOT,
+        palette().emerald_dot,
     );
 
     if check_t <= 0.001 {
@@ -834,22 +1033,22 @@ pub fn draw_animated_checkmark(
     let total = len1 + len2;
     let drawn = check_t * total;
 
-    let stroke = Stroke::new(stroke_w, Palette::EMERALD_DOT);
+    let stroke = Stroke::new(stroke_w, palette().emerald_dot);
     let cap_r = stroke_w * 0.5;
-    painter.circle_filled(p0, cap_r, Palette::EMERALD_DOT);
+    painter.circle_filled(p0, cap_r, palette().emerald_dot);
 
     if drawn <= len1 {
         let f = (drawn / len1).clamp(0.0, 1.0);
         let end = p0 + (p1 - p0) * f;
         painter.line_segment([p0, end], stroke);
-        painter.circle_filled(end, cap_r, Palette::EMERALD_DOT);
+        painter.circle_filled(end, cap_r, palette().emerald_dot);
     } else {
         painter.line_segment([p0, p1], stroke);
-        painter.circle_filled(p1, cap_r, Palette::EMERALD_DOT);
+        painter.circle_filled(p1, cap_r, palette().emerald_dot);
         let f = ((drawn - len1) / len2).clamp(0.0, 1.0);
         let end = p1 + (p2 - p1) * f;
         painter.line_segment([p1, end], stroke);
-        painter.circle_filled(end, cap_r, Palette::EMERALD_DOT);
+        painter.circle_filled(end, cap_r, palette().emerald_dot);
     }
 }
 
