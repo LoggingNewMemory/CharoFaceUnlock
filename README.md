@@ -1,4 +1,4 @@
-# CharoFaceUnlock
+<img width="1920" height="1080" alt="Banner" src="https://github.com/user-attachments/assets/be18aa51-64c3-4668-97d5-fc29ece846a0" />
 
 Rust-based, low-latency 2D RGB face unlock system for Linux desktops (KDE Plasma `kscreenlocker`, `plasmalogin`, `sddm`, `polkit-1`, and `sudo`).
 
