@@ -46,8 +46,8 @@ use crate::lock_watcher::spawn_screen_lock_watcher;
 use crate::preferences::{load_theme, save_theme};
 use crate::system::{ActionResult, LiveAuthOutcome, SystemBackend, SystemSnapshot};
 use crate::theme::{
-    PillTone, ThemeMode, apply_theme, font_regular, font_semibold, load_brand_icon_texture,
-    nav_item, palette, set_theme, theme_switcher,
+    PillTone, ThemeMode, animate, apply_theme, font_regular, font_semibold,
+    load_brand_icon_texture, nav_item, palette, set_theme, theme_switcher,
 };
 use crate::views::render_active_page;
 
@@ -717,6 +717,7 @@ impl CharoGuiApp {
 impl eframe::App for CharoGuiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        animate(&ctx);
         self.poll_background_results(&ctx);
         self.update_banner_timer(&ctx);
         self.render_sidebar(ui);

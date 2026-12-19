@@ -17,8 +17,8 @@
 //! Charo Face Unlock visual design system tokens and custom egui widgets
 //! matching the Stitch Dashboard (warm cream, espresso brown, honey gold, emerald green).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
@@ -102,23 +102,10 @@ impl ThemeMode {
             _ => None,
         }
     }
-
-    const fn as_u8(self) -> u8 {
-        match self {
-            ThemeMode::Light => 0,
-            ThemeMode::Dark => 1,
-        }
-    }
-
-    fn from_u8(value: u8) -> Self {
-        match value {
-            1 => ThemeMode::Dark,
-            _ => ThemeMode::Light,
-        }
-    }
 }
 
 /// Canonical color palette extracted from the Charo Face Unlock Stitch Design System.
+#[derive(Clone, Copy)]
 pub struct Palette {
     // Surfaces
     pub background: Color32,
@@ -228,31 +215,172 @@ const DARK_PALETTE: Palette = Palette {
     switch_off: Color32::from_rgb(0x40, 0x34, 0x2E),
 };
 
-static CURRENT_THEME: AtomicU8 = AtomicU8::new(ThemeMode::Light.as_u8());
+const THEME_TRANSITION_SECS: f32 = 0.32;
 
-/// Returns the currently active application theme.
-pub fn current_theme() -> ThemeMode {
-    ThemeMode::from_u8(CURRENT_THEME.load(Ordering::Relaxed))
+#[derive(Clone, Copy)]
+struct ThemeBlend {
+    from: Palette,
+    to: ThemeMode,
+    started_at: Instant,
+    active: bool,
 }
 
-/// Returns the active color palette for the current theme.
-pub fn palette() -> &'static Palette {
-    match current_theme() {
-        ThemeMode::Light => &LIGHT_PALETTE,
-        ThemeMode::Dark => &DARK_PALETTE,
+static THEME_BLEND: OnceLock<Mutex<ThemeBlend>> = OnceLock::new();
+
+fn theme_blend() -> &'static Mutex<ThemeBlend> {
+    THEME_BLEND.get_or_init(|| {
+        Mutex::new(ThemeBlend {
+            from: LIGHT_PALETTE,
+            to: ThemeMode::Light,
+            started_at: Instant::now(),
+            active: false,
+        })
+    })
+}
+
+fn palette_for(mode: ThemeMode) -> Palette {
+    match mode {
+        ThemeMode::Light => LIGHT_PALETTE,
+        ThemeMode::Dark => DARK_PALETTE,
     }
 }
 
-/// Applies the active theme's visuals and the embedded Google Sans WOFF2 fonts.
-pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
-    install_google_sans_fonts(ctx);
-    set_theme(ctx, mode);
+/// Smoothly interpolates every design token between two palettes.
+fn blend_palettes(from: Palette, to: Palette, t: f32) -> Palette {
+    let mix = |a: Color32, b: Color32| lerp_color(a, b, t);
+    Palette {
+        background: mix(from.background, to.background),
+        sidebar: mix(from.sidebar, to.sidebar),
+        card: mix(from.card, to.card),
+        surface_low: mix(from.surface_low, to.surface_low),
+        surface_container: mix(from.surface_container, to.surface_container),
+        outline_variant: mix(from.outline_variant, to.outline_variant),
+        outline_soft: mix(from.outline_soft, to.outline_soft),
+        primary: mix(from.primary, to.primary),
+        primary_hover: mix(from.primary_hover, to.primary_hover),
+        primary_dark: mix(from.primary_dark, to.primary_dark),
+        on_primary: mix(from.on_primary, to.on_primary),
+        text_primary: mix(from.text_primary, to.text_primary),
+        text_secondary: mix(from.text_secondary, to.text_secondary),
+        text_muted: mix(from.text_muted, to.text_muted),
+        gold_highlight: mix(from.gold_highlight, to.gold_highlight),
+        gold_tint: mix(from.gold_tint, to.gold_tint),
+        gold_bg_selected: mix(from.gold_bg_selected, to.gold_bg_selected),
+        gold_text: mix(from.gold_text, to.gold_text),
+        emerald: mix(from.emerald, to.emerald),
+        emerald_dot: mix(from.emerald_dot, to.emerald_dot),
+        emerald_tint: mix(from.emerald_tint, to.emerald_tint),
+        emerald_text: mix(from.emerald_text, to.emerald_text),
+        error_tint: mix(from.error_tint, to.error_tint),
+        error_text: mix(from.error_text, to.error_text),
+        switch_off: mix(from.switch_off, to.switch_off),
+    }
 }
 
-/// Switches the active theme and refreshes egui visuals in place.
+#[inline]
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn blended_palette(blend: &mut ThemeBlend) -> Palette {
+    if !blend.active {
+        return palette_for(blend.to);
+    }
+    let t = blend.started_at.elapsed().as_secs_f32() / THEME_TRANSITION_SECS;
+    if t >= 1.0 {
+        blend.active = false;
+        return palette_for(blend.to);
+    }
+    blend_palettes(blend.from, palette_for(blend.to), smoothstep(t))
+}
+
+/// Returns the currently selected application theme.
+pub fn current_theme() -> ThemeMode {
+    theme_blend()
+        .lock()
+        .map(|blend| blend.to)
+        .unwrap_or(ThemeMode::Light)
+}
+
+/// Returns the active color palette, interpolated while a theme transition is running.
+pub fn palette() -> Palette {
+    match theme_blend().lock() {
+        Ok(mut blend) => blended_palette(&mut blend),
+        Err(poisoned) => {
+            let mut blend = poisoned.into_inner();
+            blended_palette(&mut blend)
+        }
+    }
+}
+
+/// Returns `true` while the palette is still animating toward the selected theme.
+pub fn is_transitioning() -> bool {
+    match theme_blend().lock() {
+        Ok(blend) => blend.active,
+        Err(poisoned) => poisoned.into_inner().active,
+    }
+}
+
+/// Advances the theme transition and keeps repainting until it finishes.
+pub fn animate(ctx: &egui::Context) {
+    if is_transitioning() {
+        apply_visuals(ctx);
+        ctx.request_repaint();
+    }
+}
+
+/// Applies the selected theme's visuals and the embedded Google Sans WOFF2 fonts.
+pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
+    install_google_sans_fonts(ctx);
+    match theme_blend().lock() {
+        Ok(mut blend) => {
+            blend.from = palette_for(mode);
+            blend.to = mode;
+            blend.active = false;
+        }
+        Err(poisoned) => {
+            let mut blend = poisoned.into_inner();
+            blend.from = palette_for(mode);
+            blend.to = mode;
+            blend.active = false;
+        }
+    }
+    apply_visuals(ctx);
+    apply_base_style(ctx);
+    ctx.request_repaint();
+}
+
+/// Smoothly switches the active theme and refreshes egui visuals in place.
 pub fn set_theme(ctx: &egui::Context, mode: ThemeMode) {
-    CURRENT_THEME.store(mode.as_u8(), Ordering::Relaxed);
+    match theme_blend().lock() {
+        Ok(mut blend) => {
+            if blend.to == mode && !blend.active {
+                return;
+            }
+            let current = blended_palette(&mut blend);
+            blend.from = current;
+            blend.to = mode;
+            blend.started_at = Instant::now();
+            blend.active = true;
+        }
+        Err(poisoned) => {
+            let mut blend = poisoned.into_inner();
+            let current = blended_palette(&mut blend);
+            blend.from = current;
+            blend.to = mode;
+            blend.started_at = Instant::now();
+            blend.active = true;
+        }
+    }
+    apply_visuals(ctx);
+    apply_base_style(ctx);
+    ctx.request_repaint();
+}
+
+fn apply_visuals(ctx: &egui::Context) {
     let p = palette();
+    let mode = current_theme();
 
     let mut visuals = match mode {
         ThemeMode::Light => egui::Visuals::light(),
@@ -288,13 +416,14 @@ pub fn set_theme(ctx: &egui::Context, mode: ThemeMode) {
     visuals.selection.stroke = Stroke::new(1.0, p.gold_highlight);
 
     ctx.set_visuals(visuals);
+}
 
+fn apply_base_style(ctx: &egui::Context) {
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 10.0);
     style.spacing.button_padding = Vec2::new(14.0, 8.0);
     style.spacing.scroll.bar_width = 7.0;
     ctx.set_global_style(style);
-    ctx.request_repaint();
 }
 
 /// Decompresses the bundled Google Sans Flex WOFF2 assets and registers them as the primary
@@ -566,41 +695,81 @@ pub fn theme_switcher(ui: &mut Ui, current: ThemeMode) -> Option<ThemeMode> {
     let pad = 3.0;
     let gap = 2.0;
     let seg_w = ((rect.width() - pad * 2.0 - gap) / 2.0).max(1.0);
-    for (idx, mode) in [ThemeMode::Light, ThemeMode::Dark].into_iter().enumerate() {
-        let seg_rect = Rect::from_min_size(
-            Pos2::new(
-                rect.left() + pad + idx as f32 * (seg_w + gap),
-                rect.top() + pad,
-            ),
-            Vec2::new(seg_w, (rect.height() - pad * 2.0).max(1.0)),
-        );
+    let seg_h = (rect.height() - pad * 2.0).max(1.0);
+    let modes = [ThemeMode::Light, ThemeMode::Dark];
+    let seg_rects = [
+        Rect::from_min_size(
+            Pos2::new(rect.left() + pad, rect.top() + pad),
+            Vec2::new(seg_w, seg_h),
+        ),
+        Rect::from_min_size(
+            Pos2::new(rect.left() + pad + seg_w + gap, rect.top() + pad),
+            Vec2::new(seg_w, seg_h),
+        ),
+    ];
+
+    let mut pressed = false;
+    for (idx, mode) in modes.into_iter().enumerate() {
         let id = ui.make_persistent_id(("theme_switcher_seg", mode.key()));
         let response = ui
-            .interact(seg_rect, id, Sense::click())
+            .interact(seg_rects[idx], id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        pressed |= response.is_pointer_button_down_on();
         let active = current == mode;
-        let active_t = ui
-            .ctx()
-            .animate_bool_with_time(id.with("active"), active, 0.16);
-        if active_t > 0.01 {
+        let hover_t =
+            ui.ctx()
+                .animate_bool_with_time(id.with("hover"), !active && response.hovered(), 0.14);
+        if hover_t > 0.01 {
             painter.rect_filled(
-                seg_rect,
+                seg_rects[idx],
                 CornerRadius::same(13),
-                with_alpha(palette().primary, active_t),
+                with_alpha(palette().outline_variant, 0.42 * hover_t),
             );
         }
+        if response.clicked() && !active {
+            selected = Some(mode);
+        }
+    }
+
+    // Gliding active pill: smoothly slides between Light and Dark segments.
+    let active_idx = match current {
+        ThemeMode::Light => 0,
+        ThemeMode::Dark => 1,
+    };
+    let target_x = seg_rects[active_idx].left();
+    let pill_x = ui.ctx().animate_value_with_time(
+        ui.make_persistent_id("theme_switcher_pill_x"),
+        target_x,
+        0.24,
+    );
+    let pill_rect =
+        Rect::from_min_size(Pos2::new(pill_x, rect.top() + pad), Vec2::new(seg_w, seg_h));
+    let pressed_t = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id("theme_switcher_pressed"),
+        pressed,
+        0.10,
+    );
+    painter.rect_filled(
+        pill_rect,
+        CornerRadius::same(13),
+        lerp_color(palette().primary, palette().primary_hover, pressed_t * 0.55),
+    );
+
+    for (idx, mode) in modes.into_iter().enumerate() {
+        let id = ui.make_persistent_id(("theme_switcher_seg", mode.key()));
+        let active_t = ui
+            .ctx()
+            .animate_bool_with_time(id.with("active"), current == mode, 0.16);
         let fg = lerp_color(palette().text_secondary, palette().on_primary, active_t);
         painter.text(
-            seg_rect.center(),
+            seg_rects[idx].center(),
             egui::Align2::CENTER_CENTER,
             mode.label(),
             font_semibold(11.5),
             fg,
         );
-        if response.clicked() && !active {
-            selected = Some(mode);
-        }
     }
+
     selected
 }
 
